@@ -37,8 +37,8 @@ jobs:
         working-directory: Aryel-1.6.4
         run: |
           $patch = Join-Path $env:RUNNER_TEMP 'aryel-download-consent.patch'
-          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/b1fe3d625b3b18ef942f3892dd6aa22709a193b3/ci/windows-tests/download-consent.patch' -OutFile $patch
-          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLower() -ne '6c332003ba3568a515a0aebc986e35d4f7f8b5e71a8270423361a0d6de122aa4') { throw 'Download permission patch SHA-256 mismatch' }
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/4b355577920159dc85b1f9126dcccd02d48f1e2a/ci/windows-tests/windows-reliability.patch' -OutFile $patch
+          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLower() -ne 'd3ee04d54104f5c7fb9d1a1e575c94e549022d15c7bb1a0f50777580832c23f6') { throw 'Download permission patch SHA-256 mismatch' }
           git apply --check $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git apply $patch
@@ -91,6 +91,26 @@ jobs:
           $exe = Get-Item 'release\Aryel-Setup-1.6.4-x64.exe'
           if ($exe.Length -lt 1MB) { throw 'Installer is not complete' }
           (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower() + '  ' + $exe.Name | Set-Content release\SHA256SUMS
+      - name: Verify upgrading from stable Windows 1.6.3 retains a bookmark
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'Aryel Upgrade Fixture'
+          $profile = Join-Path $env:RUNNER_TEMP 'Aryel Isolated Upgrade Profile'
+          $previous = Join-Path $env:RUNNER_TEMP 'Aryel-Setup-1.6.3-x64.exe'
+          $new = (Resolve-Path 'release\Aryel-Setup-1.6.4-x64.exe').Path
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/06e7d8c2d4815302be7817f0c9904f97b3868ed3/Aryel-Setup-1.6.3-x64.exe' -OutFile $previous
+          if ((Get-FileHash $previous -Algorithm SHA256).Hash.ToLower() -ne 'd1eb0ede3507f720e26c05228131032a0b135e57f067719941da27f732d0634c') { throw 'Stable installer SHA-256 mismatch' }
+          $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $directory + '"'))
+          $oldSetup = Start-Process -FilePath $previous -ArgumentList $arguments -Wait -PassThru
+          if ($oldSetup.ExitCode -ne 0) { throw "Stable installer exited $($oldSetup.ExitCode)" }
+          $browser = Join-Path $directory 'Aryel.exe'
+          node test/in-place-upgrade.desktop.cjs seed $browser $profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $newSetup = Start-Process -FilePath $new -ArgumentList $arguments -Wait -PassThru
+          if ($newSetup.ExitCode -ne 0) { throw "New installer exited $($newSetup.ExitCode)" }
+          node test/in-place-upgrade.desktop.cjs verify $browser $profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and verify the Windows executable
         shell: pwsh
         working-directory: Aryel-1.6.4
