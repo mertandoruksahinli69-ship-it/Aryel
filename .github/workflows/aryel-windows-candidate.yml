@@ -1,0 +1,88 @@
+name: Aryel Windows candidate
+on:
+  push:
+    branches: ['ci/aryel-1.6.4']
+    paths: ['.github/workflows/aryel-windows-candidate.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 28
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Fetch and verify the published candidate source
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'aryel-source.zip'
+          $src = 'https://aryel-browser.mertandoruk2947.chatgpt.site/kaynak-kod/Aryel-1.6.4-dogrudan-engelleme-kaynak.zip'
+          Invoke-WebRequest -Uri $src -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne '048b672adaa5d0227d4c5a0d95cd6f244625bf30150441930528175457dd6051') { throw 'Source SHA-256 mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath '.'
+      - name: Install, test, and build
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          npm ci --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run dist:win-dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) {
+            $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+            $inno = 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe'
+            Invoke-WebRequest -Uri $inno -OutFile $installer
+            if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw 'Inno Setup SHA-256 mismatch' }
+            $setup = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+            if ($setup.ExitCode -ne 0 -or -not (Test-Path $iscc)) { throw 'Inno Setup installation failed' }
+          }
+          $log = node scripts/compress-installer.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $line = ($log | Select-String 'Inno Setup /DPayloadBytes=(\d+)$').Matches
+          if ($line.Count -ne 1) { throw 'Could not verify payload bytes' }
+          $payloadBytes = $line[0].Groups[1].Value
+          & $iscc '/DAppVersion=1.6.4' "/DPayloadBytes=$payloadBytes" 'installer\Aryel.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item 'release\Aryel-Setup-1.6.4-x64.exe'
+          if ($exe.Length -lt 1MB) { throw 'Installer is not complete' }
+          (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower() + '  ' + $exe.Name | Set-Content release\SHA256SUMS
+      - name: Install and verify the Windows executable
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Aryel Smoke'
+          $exe = (Resolve-Path 'release\Aryel-Setup-1.6.4-x64.exe').Path
+          $setup = Start-Process -FilePath $exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dest + '"') -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exited $($setup.ExitCode)" }
+          $binary = Get-Item (Join-Path $dest 'Aryel.exe')
+          if ($binary.VersionInfo.ProductVersion -notlike '1.6.4*') { throw 'Installed version mismatch' }
+          if (-not (Test-Path (Join-Path $dest 'resources\app.asar'))) { throw 'App is missing' }
+          $profile = Join-Path $env:RUNNER_TEMP 'aryel-test-profile'
+          $app = Start-Process -FilePath $binary.FullName -ArgumentList ('--user-data-dir="' + $profile + '"'),'about:blank' -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 750
+              $app.Refresh()
+            } until ($app.HasExited -or $app.MainWindowHandle -ne [IntPtr]::Zero -or (Get-Date) -gt $deadline)
+            if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Aryel did not open a window' }
+          } finally {
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id }
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-Windows-test-installer
+          path: |
+            Aryel-1.6.4/release/Aryel-Setup-1.6.4-x64.exe
+            Aryel-1.6.4/release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
