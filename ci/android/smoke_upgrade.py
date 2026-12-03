@@ -46,7 +46,7 @@ class UpgradeSmoke(Smoke):
             if node.get("clickable") != "true" or node.get("class") == "android.webkit.WebView":
                 continue
             labels = self.labels(node.iter("node"))
-            lines = {line.strip().rstrip("/") for label in labels for line in label.splitlines()}
+            lines = {line.removeprefix("●").strip().rstrip("/") for label in labels for line in label.splitlines()}
             if TITLE in lines or SITE.rstrip("/") in lines:
                 return node
         raise AssertionError(f"Saved page missing from {context}: {self.labels(nodes)!r}")
@@ -93,6 +93,7 @@ class UpgradeSmoke(Smoke):
         self.screenshot("tabs-after")
         self.tap_node(self.fixture_row(tabs_panel, "restored tabs"))
         self.wait_for(TITLE)
+        assert self.find(self.hierarchy(), "+ Yeni sekme") is None, "Selecting the restored tab did not close the tab panel"
         print("PASS the existing tab still opens its HTTPS page after the update")
         self.verify_bookmark("bookmarks-after")
         print("PASS the bookmark persisted through the signed in-place update")
