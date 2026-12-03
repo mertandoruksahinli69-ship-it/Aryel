@@ -22,6 +22,16 @@ jobs:
           Invoke-WebRequest -Uri $src -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne '048b672adaa5d0227d4c5a0d95cd6f244625bf30150441930528175457dd6051') { throw 'Source SHA-256 mismatch' }
           Expand-Archive -LiteralPath $zip -DestinationPath '.'
+      - name: Apply the verified Windows-portable test fixtures
+        shell: pwsh
+        run: |
+          $fixtures = 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/104d580d19bb9ad3b97c06e9fef9f917bda23ccc/ci/windows-tests'
+          $expected = @{ 'core.test.cjs' = '78604de9a18a15799b98ba15deb73d6651192bf4dfd378de1e05c5adc5f31c96'; 'migration.test.cjs' = '007ba86726dde974d0d49678841afcdfe94db353bd40a00c82af69478ac1006f' }
+          foreach ($name in $expected.Keys) {
+            $dest = Join-Path 'Aryel-1.6.4/test' $name
+            Invoke-WebRequest -Uri "$fixtures/$name" -OutFile $dest
+            if ((Get-FileHash $dest -Algorithm SHA256).Hash.ToLower() -ne $expected[$name]) { throw "Fixture SHA-256 mismatch: $name" }
+          }
       - name: Install, test, and build
         shell: pwsh
         working-directory: Aryel-1.6.4
