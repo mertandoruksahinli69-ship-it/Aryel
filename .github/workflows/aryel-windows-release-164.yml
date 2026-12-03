@@ -1,0 +1,62 @@
+name: Publish verified Aryel Windows 1.6.4
+on:
+  push:
+    branches: ['ci/aryel-1.6.4']
+    paths: ['.github/workflows/aryel-windows-release-164.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: aryel-stable-1-6-4
+  cancel-in-progress: false
+jobs:
+  publish-windows:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: mertandoruksahinli69-ship-it/Aryel
+      RUN_ID: '47132792879'
+      RUN_COMMIT: '825045e3bc33d46b2e8740890ee8fc6e9c2e4dee'
+      RELEASE_TARGET: '825045e3bc33d46b2e8740890ee8fc6e9c2e4dee'
+      INSTALLER_SHA: 'b2a59637fb935d4e2a9a4e6bee253022ca4a151ec99b392629347e5fc1e70ec7'
+    steps:
+      - name: Verify candidate, assets and current published channel
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "$GH_REPO" ]]
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$RUN_COMMIT" =~ ^[a-f0-9]{40}$ && "$RELEASE_TARGET" =~ ^[a-f0-9]{40}$ && "$INSTALLER_SHA" =~ ^[a-f0-9]{64}$ ]]
+          gh run view "$RUN_ID" --json conclusion,headSha | jq -e --arg sha "$RUN_COMMIT" '.conclusion=="success" and .headSha==$sha'
+          [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == 'v1.6.3' ]]
+          if gh release view v1.6.4 --json tagName >/dev/null 2>&1; then echo 'Release v1.6.4 already exists'; exit 1; fi
+          gh run download "$RUN_ID" --name Aryel-Windows-test-installer --dir artifacts
+          cd artifacts
+          [[ -s Aryel-Setup-1.6.4-x64.exe && -s Aryel-1.6.4-Windows-kaynak.zip && -s BENCHMARK_RESULTS.json && -s SHA256SUMS ]]
+          sha256sum -c SHA256SUMS
+          echo "$INSTALLER_SHA  Aryel-Setup-1.6.4-x64.exe" | sha256sum -c
+          jq -e '(.state=="completed" or .state=="partial") and (.comparisons|length>=3) and ([.comparisons[] | ((.baseline|length)>0 and (.candidate|length)>0)]|all)' BENCHMARK_RESULTS.json
+      - name: Upload verified Windows release and publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          cat > release-notes.md <<'NOTES'
+          ## Aryel Windows 1.6.4
+          
+          Bu kararlı paket Windows x64 içindir. macOS ve Linux paketleri 1.6.3’te, Android ayrı kanalındadır.
+          
+          - Sekme çubuğu değişmeyen parçaları yeniden çizmez; adres önerileri eski sorguları durdurur.
+          - ASRE performans modları ve isteğe bağlı süreç ölçümü eklendi. Etkileşim, medya, sabitlenmiş sekmeler ve indirmeler korunur.
+          - Güncelleme ekranı indirme ilerlemesini gösterir ve indirmeyi iptal edebilir. Kurulum paketi doğrulanmadan çalıştırılmaz.
+          - Web indirmeleri Aryel içi onay ister. Reklam engelleyici bilinen reklam isteklerini doğrudan keser; tüm YouTube reklamları için garanti yoktur.
+          - Windows kurulumu ve yer imi/ayar koruması deneme profiliyle doğrulandı. BENCHMARK_RESULTS.json aynı sanal Windows çalıştırıcısında alınan önce/sonra sonuçlarını içerir; RTX 5070 ve 240 Hz ölçülmedi. Medyan ağır yerel sayfa açılışı 1.375 → 1.184 saniye, sıcak hafif sayfa 389 → 480 ms. Açık sekmeli senaryolarda toplam çalışma seti yaklaşık 18–24 MiB arttı; tüm iş yükleri hızlanmadı.
+          
+          Kaynak arşivi, SHA-256 ve benchmark sonucu bu sürümün eklerindedir.
+          NOTES
+          gh release create v1.6.4 --draft --target "$RELEASE_TARGET" --title 'Aryel Windows 1.6.4' --notes-file release-notes.md \
+             Aryel-Setup-1.6.4-x64.exe Aryel-1.6.4-Windows-kaynak.zip SHA256SUMS BENCHMARK_RESULTS.json
+          gh api "repos/$GH_REPO/releases" --jq '.[]|select(.tag_name=="v1.6.4" and .draft)' \
+            | jq -e --arg expect "sha256:$INSTALLER_SHA" '.assets|length==4 and any(.[]; .name=="Aryel-Setup-1.6.4-x64.exe" and .state=="uploaded" and .digest==$expect)'
+          gh release edit v1.6.4 --draft=false --prerelease=false --latest
+          gh api "repos/$GH_REPO/releases/latest" | jq -e --arg expected "sha256:$INSTALLER_SHA" '.tag_name=="v1.6.4" and .draft==false and .prerelease==false and any(.assets[]; .name=="Aryel-Setup-1.6.4-x64.exe" and .digest==$expected)'
