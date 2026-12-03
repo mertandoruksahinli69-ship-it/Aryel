@@ -1,8 +1,8 @@
 name: Aryel Windows candidate
 on:
   push:
-    branches: ['ci/aryel-1.6.4']
-    paths: ['.github/workflows/aryel-windows-candidate.yml']
+    branches: ['ci/aryel-windows-chatgpt-home']
+    paths: ['.github/workflows/aryel-windows-candidate.yml', 'ci/windows-tests/chatgpt-home*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +11,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 28
     steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          path: windows-ci
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
@@ -43,6 +47,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git apply $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Apply the built-in ChatGPT Home correction
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $patch = '../windows-ci/ci/windows-tests/chatgpt-home.patch'
+          git apply --check $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git apply $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item '../windows-ci/ci/windows-tests/chatgpt-home.desktop.cjs' 'test/chatgpt-home.desktop.cjs'
       - name: Install, test, and build
         shell: pwsh
         working-directory: Aryel-1.6.4
@@ -52,6 +66,8 @@ jobs:
           node -p 'require("electron")'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node --test --test-concurrency=1 test/*.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node test/chatgpt-home.desktop.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run dist:win-dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -153,7 +169,10 @@ jobs:
           if ($setup.ExitCode -ne 0) { throw "Installer exited $($setup.ExitCode)" }
           $binary = Get-Item (Join-Path $dest 'Aryel.exe')
           if ($binary.VersionInfo.ProductVersion -notlike '1.6.4*') { throw 'Installed version mismatch' }
-          if (-not (Test-Path (Join-Path $dest 'resources\app.asar'))) { throw 'App is missing' }
+          $asar = Join-Path $dest 'resources\app.asar'
+          if (-not (Test-Path $asar)) { throw 'App is missing' }
+          node -e 'const assert = require("node:assert/strict"); const source = require("node:fs").readFileSync("src/site-navigation.cjs"); assert.deepEqual(require("@electron/asar").extractFile(process.argv[1], "src/site-navigation.cjs"), source);' $asar
+          if ($LASTEXITCODE -ne 0) { throw 'Installed navigation code differs from the tested source' }
           $profile = Join-Path $env:RUNNER_TEMP 'aryel-test-profile'
           $app = Start-Process -FilePath $binary.FullName -ArgumentList ('--user-data-dir="' + $profile + '"'),'about:blank' -PassThru
           try {

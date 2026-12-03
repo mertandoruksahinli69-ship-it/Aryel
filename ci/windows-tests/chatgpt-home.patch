@@ -1,0 +1,68 @@
+--- a/src/site-navigation.cjs
++++ b/src/site-navigation.cjs
+@@ -5,29 +5,51 @@
+ function installChatGPTHomeNavigation(origin) {
+   if (window !== window.top || location.origin !== origin || window.__aryelHomeNavigation) return;
+   window.__aryelHomeNavigation = true;
++  const home = origin + '/';
++  const homeLabels = new Set(['chatgpt logo', 'chatgpt logosu', 'home', 'ana sayfa', 'new chat', 'yeni sohbet']);
++  const navigationArea = 'header, nav, [role="navigation"]';
+   let pending;
+ 
++  function homeDestination(control) {
++    if (control.closest('[inert], [aria-disabled="true"]') ||
++        control.matches(':disabled, [aria-haspopup]:not([aria-haspopup="false"]), [aria-expanded], [aria-controls]')) return null;
++    const label = (control.getAttribute('aria-label') || '').trim().toLowerCase();
++    const namedHome = homeLabels.has(label) || control.getAttribute('data-testid') === 'create-new-chat-button';
++    const inNavigation = control.closest(navigationArea);
++    if (control instanceof HTMLAnchorElement) {
++      if (!inNavigation && !namedHome) return null;
++      const target = control.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '';
++      if ((target && target.toLowerCase() !== '_self') || control.hasAttribute('download')) return null;
++      if (control.href === home) return home;
++      if (namedHome && control.href === home + '?noauth_recent_chat_failed=1') return control.href;
++      return null;
++    }
++    return inNavigation && namedHome && !control.closest('form, dialog, [role="dialog"], [role="menu"]') ? home : null;
++  }
++
+   window.addEventListener('click', event => {
+     if (!event.isTrusted) return;
+     clearTimeout(pending);
+     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+-    const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+-    if (!link || link.hasAttribute('download')) return;
+-    const target = link.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '';
+-    const destination = origin + '/';
++    const control = event.composedPath().find(node => node instanceof Element &&
++      node.matches('a[href], button, [role="link"], [role="button"]'));
++    const destination = control && homeDestination(control);
+     const from = location.href;
+-    if ((target && target.toLowerCase() !== '_self') || link.href !== destination || from === destination) return;
+-    if (!link.closest('header, nav, [role="navigation"]') &&
+-        !link.matches('[aria-label="ChatGPT logo"], [aria-label="Home"]')) return;
++    if (!destination || from === destination) return;
+ 
+-    // Let the site complete its own client-side navigation first.
+-    pending = setTimeout(() => {
+-      if (!event.defaultPrevented || location.href !== from || navigation.transition ||
+-          document.visibilityState !== 'visible' || !document.hasFocus()) return;
+-      const dialog = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')]
++    // Let the site open its own page or confirmation dialog before recovering a stalled click.
++    const recover = allowWait => {
++      if (location.href !== from || document.visibilityState !== 'visible' || !document.hasFocus()) return;
++      const dialog = [...document.querySelectorAll('dialog[open], [aria-modal="true"]')]
+         .some(element => element.checkVisibility({ visibilityProperty: true }));
+-      if (!dialog) location.assign(destination);
+-    }, 1200);
++      if (dialog) return;
++      if (allowWait && window.navigation?.transition) {
++        pending = setTimeout(() => recover(false), 2200);
++        return;
++      }
++      location.assign(destination);
++    };
++    pending = setTimeout(() => recover(true), 1200);
+   }, true);
+   window.addEventListener('keydown', event => { if (event.isTrusted) clearTimeout(pending); }, true);
+ }
