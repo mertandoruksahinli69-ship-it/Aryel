@@ -1,0 +1,44 @@
+name: Aryel Android device smoke
+on:
+  push:
+    branches: ["ci/aryel-android-0.1.0"]
+    paths: [".github/workflows/aryel-android-device-smoke.yml", "ci/android/smoke.py"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the exact published APK
+        run: |
+          curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.0.apk' -o /tmp/Aryel.apk
+          echo "67100ece501a59efb9fdacc6731d531ad155aa116943f226bca8d4082aa24ea2  /tmp/Aryel.apk" | sha256sum -c
+      - name: Start Android 15 with hardware acceleration
+        run: |
+          sudo chmod 0666 /dev/kvm
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          case "$(uname -m)" in x86_64) ;; *) exit 2;; esac
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd --force -n aryel35 -k 'system-images;android-35;google_apis;x86_64'
+          nohup emulator -avd aryel35 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >/tmp/aryel-emulator.log 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == "1" ]]; do sleep 3; done'
+          adb shell input keyevent 82
+      - name: Check installation and navigation at phone and tablet sizes
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb shell wm size 1080x1920
+          adb shell wm density 440
+          python3 -u ci/android/smoke.py /tmp/Aryel.apk --artifacts /tmp/aryel-phone --try-website
+          adb shell wm size 1280x800
+          adb shell wm density 160
+          python3 -u ci/android/smoke.py /tmp/Aryel.apk --artifacts /tmp/aryel-tablet
+      - name: Emulator diagnostics on failure
+        if: failure()
+        run: tail -100 /tmp/aryel-emulator.log || true
