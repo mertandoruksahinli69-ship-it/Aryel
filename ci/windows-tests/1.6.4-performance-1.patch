@@ -1,0 +1,715 @@
+--- /dev/null
++++ b/OPTIMIZATION_ARCHITECTURE.md
+@@ -0,0 +1,20 @@
++# Aryel Windows 1.6.4: performans mimarisi
++
++## Tasarım ilkesi
++Chromium ağ, grafik ve süreç yalıtımının sahibi kalır. Aryel yalnızca uygulama katmanında ölçer, gereksiz işi azaltır ve geri alınabilir kaynak politikaları seçer. Sandbox, context isolation, depolama ve oturum biçimi korunur. Windows servislerine, Defender’a, güvenlik duvarına, DNS/proxy’ye veya grafik sürücüsü ayarlarına dokunulmaz.
++
++| Bölüm | Değişiklik | Ölçüm veya sınır |
++|---|---|---|
++| Sekmeler ve başlık çubuğu | Var olan DOM düğümlerini güncelle; başlık değişiminde tüm satırı yeniden kurma. | İzole 100 sekme regresyonunda değişmeyen 120 görüntü için izlenen tab DOM yazımları 108.000 → 0. Bu metrik Windows CPU/FPS değildir. |
++| Adres önerileri | Aynı kayıtları tekrar normalize etme; Türkçe eşleşmeyi koru; uzun taramada 256 kayıt başına ana döngüye dön ve eski aramayı iptal et. | Sıralama, tekrarlı URL, Türkçe eşleşme, güncellenen başlık ve erken iptal test edildi. |
++| Başlangıç ve ağ | Profil aktarımı istenmeden modül yüklenmez; filtre verisini istekten önce asenkron hazırlamaya çalış. İlk istek yarışırsa aynı kurallar senkron olarak kullanılır. | Kontrol edilmiş Node filtresi testi; gerçek Windows açılışı ayrı ölçülür. |
++| Reklam istekleri | Sınırlı, sorgu veya parça saklamayan kısa ömürlü statik istek önbelleği. | Aynı kararlar; ölçülmüş ağ ve video davranışının yerine geçmez. YouTube video akışına eklenmiş reklamlar için garanti yok. |
++| Arka plan ana ekranı | Görünmeyen saat/ana ekran için zamanlayıcı uyandırma; görünür boşta durumda dakikalık yenileme. Aktif sayaç korunur. | Zamanlayıcı regresyonu; fiziksel ekran kare süreleri ayrı ölçülür. |
++| Kaynak politikası | ASRE Windows modları, düşük maliyetli ve uygunluk temelli sekme yönetimi; ayrıntılı ölçümler performans panelinde elle istenir. | Aynı süreçteki birden çok sekmenin RAM veya CPU’sunu sekme başına tahmin etme. |
++| Kurulum ve indirme | Güvenli indirme izni, kurulum dosyası boyutu/SHA-256 kontrolü, gösterge ve iptal. | Windows çalıştırıcıda gerçek indirmeler, kurulum ve ayrı profil yükseltmesi test edilir. |
++
++## Geri alma
++Kararlı yayın hazırlanırken bir önceki imzalı olmayan resmî 1.6.3 paketine ve SHA-256 değerine erişim korunur. Paket seçimiyle ilgili sorun çıkarsa önce kararlı yayın işaretini değiştir; mevcut kullanıcı profilini silme veya sıfırlama. Düşük performans moduna geçiş isteğe bağlıdır. Çözülmemiş cihaz sorunlarını ve paket farklarını sürüm notunda açıkla.
++
++## Açık doğrulama alanları
++Fiziksel 120/144/240 Hz ekran, Intel/NVIDIA hibrit GPU, 4K video, çoklu monitör, sistem uykusu ve uzun süreli gerçek iş yükünde ölçülmemiş sonuçlar raporlanmaz. Test sonuçlarının kapsamına BENCHMARK_RESULTS.json ve Windows çalıştırma günlüğünden bak.
+--- /dev/null
++++ b/PERFORMANCE_REPORT.md
+@@ -0,0 +1,25 @@
++# Aryel 1.6.4 Windows performans doğrulaması
++
++Bu dosya ölçümlerin nasıl üretileceğini ve ne ifade ettiğini açıklar. Ölçülmüş sayılar için Windows deneme çalıştırmasının `BENCHMARK_RESULTS.json` çıktısını esas alın. Dosya yoksa performans kazanımı henüz doğrulanmış değildir. Birim testleri ve derlemenin başarılı olması başlı başına hızlanma ölçümü değildir.
++
++## Aynı Windows oturumunda önce / sonra
++
++1. Ayırılmış bir Windows 11 x64 test oturumunda 1.6.3 ve 1.6.4'ü **iki ayrı kurulum dizinine** yerleştirin. İki uygulama dosyası da tüm dağıtım bileşenleriyle birlikte olmalı.
++2. İş yükünü, güç modunu, monitörleri ve arka plan görevlerini test boyunca sabit tutun. Gerçek Aryel profili kullanılmaz; betik her örnek için ayrılmış bir profil üretir ve uygulamanın test örneğini kapatır.
++3. Aynı ayarlarla her iki ikiliyi ölçün. Örnek kısa komut:
++
++   ```powershell
++   node test/performance-windows.cjs --baseline "C:\AryelBaseline\Aryel.exe" --candidate "C:\AryelCandidate\Aryel.exe" --output "BENCHMARK_RESULTS.json" --samples 3 --idle-seconds 8 --tab-counts "1,5,10,25,50,100"
++   ```
++
++4. Sonuçları yayınlamadan önce `state`, `failures` ve örnek sayısı `n` alanlarını kontrol edin. Eşdeğer sonuçları karşılaştırın. Üç örnekle p95 ve p99 yalnızca kaba göstergedir; yayın kararı için daha fazla örnek alın.
++
++## Ölçümlerin sınırı
++
++- **Açılış:** Pencerenin Windows tarafından görülmesi, ilk yerel HTTP isteği ve görünür sayfada iki animasyon karesi sonrasında ölçüm sunucusuna ulaşan sinyal ayrı ayrı kaydedilir. Pencere ölçümü gözlemci başlangıcını da içerebilir. Temiz profil, disk önbelleğinin soğuk olduğu anlamına gelmez.
++- **RAM:** Süreç ağacındaki private commit ve toplanmış çalışma seti ayrı gösterilir. Toplanmış çalışma seti ortak sayfaları birden fazla sayabilir; private commit fiziksel RAM değildir.
++- **CPU:** Örnekler arasında yaşamaya devam eden süreçlerin CPU sürelerinden tahmin edilir. Çok kısa ömürlü süreçler kaçabilir. Bir mantıksal çekirdeğe ve tüm makineye göre normalize edilmiş değerler ayrıdır. Kontrol komutları dışarıdan çalışır ve zamanlamayı etkileyebilir.
++- **Sekmeler:** Birden fazla sekmeli senaryoda kayıtlı sekmeler ile gerçekten yüklenen sayfalar ayrıdır. Beş sekmeli senaryoda, yalnızca test penceresi öndeyse görünür sayfa işaretini kullanarak CTRL+1/2 değişimi denenir. İşaret gelmezse sonuç boş kalır; sahte süre üretilmez.
++- CI sanal makinesi RTX 5070, fiziksel GPU sürücüleri, 240 Hz, çoklu monitör veya gerçek pil davranışının kanıtı değildir. 4K medya, kamera/mikrofon, GPU/renderer çökmesi, bellek baskısı, uzun süreli kullanım, uyku dönüşü ve ayrıntılı GPU/disk izlemesi ayrıca gerekir.
++
++Kararlı kanala geçmeden önce kurulum ve yükseltme, mevcut profil verilerinin korunması, indirme onayı, normal gezinme ve yer imi/oturum geri yükleme testlerini ayrıca doğrulayın. Üretim güvenlik ayarları benchmark amacıyla gevşetilmez.
+--- a/RELEASE-1.6.4.md
++++ b/RELEASE-1.6.4.md
+@@ -6,6 +6,13 @@
+ - Yerleşik filtre, sayfa açıldığında gördüğü reklam kapsayıcıları için eşleşen EasyList görünüm kurallarını da uyguluyor. Reklam engelleyici kapatıldığında bu stiller kaldırılıyor.
+ - [Fix Merkezi](https://aryel-browser.mertandoruk2947.chatgpt.site/fixler/#reklam-engelleyici) mevcut sürüm için etkinleştirme ve hata bildirme adımlarını anlatıyor.
+ 
+-Bu kaynak test içindir; kararlı GitHub güncelleme kanalına bir sürüm gönderilmedi. Aryel'in masaüstü kodu iOS uygulaması değildir.
++- Windows’ta web kaynaklı dosyalar için Aryel’in içinde bir indirme onayı gösteriliyor. Vazgeçildiğinde hedef klasöre dosya yazılmıyor. Onaydan önce sekme kapanır veya sayfadan ayrılırsan bekleyen istek iptal ediliyor.
++- Güncelleme kontrolü artık doğrulanamayan bir yükleyiciyi “Aryel güncel” diye göstermiyor. Boyut veya SHA-256 kontrolü geçmeyen paket kuruluma gönderilmiyor. Windows’ta Hakkında ekranı indirme ilerlemesini gösteriyor; iptal edilirse geçici paket siliniyor.
++
++Bu belge Windows 1.6.4 kaynak paketine aittir. Android, macOS ve Linux paketleri bu Windows değişikliğiyle güncellenmez.
++
++- Aynı sekme görünümü yeniden çizilmiyor; uzun adres önerisi aramaları ana döngüye zaman bırakıyor ve eskileri durduruyor.
++- Windows performans ayarına ASRE modları ve isteğe bağlı süreç/sekme görünümü eklendi.
++- [Performans mimarisi](OPTIMIZATION_ARCHITECTURE.md) ve [ölçüm rehberi](PERFORMANCE_REPORT.md) paketle gelir.
+ 
+ `npm ci` ve `npm test` ile başlayın. Masaüstü arayüzü testi için uygun bir Electron grafik ortamı gerekir.
+--- a/src/adblock.cjs
++++ b/src/adblock.cjs
+@@ -1,17 +1,42 @@
+ 'use strict';
+ 
+-const { readFileSync } = require('node:fs');
++const { readFileSync, promises: fs } = require('node:fs');
+ const { join } = require('node:path');
+-const { gunzipSync } = require('node:zlib');
++const { gunzip, gunzipSync } = require('node:zlib');
+ const { blockedAd, webUrl } = require('./core.cjs');
+ 
++const snapshotPath = join(__dirname, 'filters', 'easylist-easyprivacy.bin.gz');
++const cosmeticScript = '(' + cosmeticTokens.toString() + ')()';
++const assetTypes = new Set(['image', 'stylesheet', 'script', 'font']);
++const maxMemoizedAssets = 64;
+ let filters;
++let preparation;
++function deserialize(snapshot) {
++  const { FiltersEngine, Request } = require('@ghostery/adblocker');
++  return { engine: FiltersEngine.deserialize(snapshot), Request };
++}
++
++// The async warm-up is optional. If any request arrives first, getFilters()
++// still loads the complete engine synchronously before making the decision.
++// Async warming and the synchronous path never replace one another's engine.
++function prepareAdBlocker() {
++  if (filters !== undefined) return Promise.resolve(filters !== null);
++  if (preparation) return preparation;
++  preparation = fs.readFile(snapshotPath).then(compressed =>
++    filters !== undefined ? null : new Promise((resolve, reject) =>
++      gunzip(compressed, (error, bytes) => error ? reject(error) : resolve(bytes))
++    )
++  ).then(bytes => {
++    if (bytes && filters === undefined) filters = deserialize(bytes);
++    return filters !== null && filters !== undefined;
++  }).catch(() => false).finally(() => { preparation = null; });
++  return preparation;
++}
++
+ function getFilters() {
+   if (filters !== undefined) return filters;
+   try {
+-    const { FiltersEngine, Request } = require('@ghostery/adblocker');
+-    const snapshot = readFileSync(join(__dirname, 'filters', 'easylist-easyprivacy.bin.gz'));
+-    filters = { engine: FiltersEngine.deserialize(gunzipSync(snapshot)), Request };
++    filters = deserialize(gunzipSync(readFileSync(snapshotPath)));
+   } catch {
+     filters = null;
+   }
+@@ -35,27 +60,75 @@
+   return { classes: [...classes], ids: [...ids], hrefs: [...hrefs] };
+ }
+ 
+-function blocks(details) {
+-  if (details.resourceType === 'mainFrame' || !webUrl(details.url)) return false;
+-  const filters = getFilters();
+-  if (!filters) return blockedAd(details.url);
+-  let sourceUrl = details.referrer;
++function source(fields, details, Request) {
++  let value = details.referrer;
++  let context;
+   try {
+     const frame = details.resourceType === 'subFrame' ? details.frame?.parent : details.frame;
+-    sourceUrl = frame?.url || details.webContents?.getURL() || sourceUrl;
++    const frameUrl = frame?.url;
++    if (frameUrl) {
++      context = frame;
++      value = frameUrl;
++    } else {
++      const contents = details.webContents;
++      const tabUrl = contents?.getURL();
++      if (tabUrl) {
++        context = contents;
++        value = tabUrl;
++      }
++    }
+   } catch { /* The frame may have already navigated. */ }
+-  return filters.engine.match(filters.Request.fromRawDetails({
+-    url: details.url, sourceUrl, type: details.resourceType
+-  })).match;
++
++  // Weak entries follow the lives of real WebFrameMain/WebContents objects.
++  // Only the latest URL per live object is retained; raw referrers aren't cached.
++  if (!context || typeof value !== 'string' || value.length > 8192 ||
++      typeof context !== 'object') return { sourceUrl: value };
++  const saved = fields.get(context);
++  if (saved?.value === value) return saved.fields;
++  const { hostname, domain } = Request.fromRawDetails({ url: value });
++  const parsed = { sourceHostname: hostname, sourceDomain: domain || hostname };
++  fields.set(context, { value, fields: parsed });
++  return parsed;
+ }
+ 
+ class AdBlocker {
+   constructor() {
+     this.styles = new WeakMap();
++    this.sourceFields = new WeakMap();
++    this.assetSource = null;
++    this.assetDecisions = new Map();
+   }
+ 
+   blocks(details) {
+-    return blocks(details);
++    const { resourceType, url } = details;
++    if (resourceType === 'mainFrame' || !webUrl(url)) return false;
++    const filters = getFilters();
++    if (!filters) return blockedAd(url);
++    const initiator = source(this.sourceFields, details, filters.Request);
++    // Only repeatable static assets without query or fragment are memoized.
++    // Single most-recent document per profile runtime, never a request log.
++    let key;
++    if (initiator.sourceHostname && assetTypes.has(resourceType) &&
++        url.length <= 384 && !url.includes('?') && !url.includes('#')) {
++      if (this.assetSource !== initiator) {
++        this.assetDecisions.clear();
++        this.assetSource = initiator;
++      }
++      key = resourceType + '\n' + url;
++      const hit = this.assetDecisions.get(key);
++      if (hit !== undefined) return hit;
++    }
++    const match = filters.engine.match(filters.Request.fromRawDetails({
++      url, type: resourceType, sourceHostname: initiator.sourceHostname,
++      sourceDomain: initiator.sourceDomain, sourceUrl: initiator.sourceUrl
++    })).match;
++    if (key) {
++      if (this.assetDecisions.size >= maxMemoizedAssets) {
++        this.assetDecisions.delete(this.assetDecisions.keys().next().value);
++      }
++      this.assetDecisions.set(key, match);
++    }
++    return match;
+   }
+ 
+   documentReady(contents, enabled) {
+@@ -82,7 +155,7 @@
+       }).catch(() => {});
+     };
+     insert(filters.engine.getCosmeticsFilters({ ...settings, getBaseRules: true, getRulesFromDOM: false }).styles);
+-    contents.executeJavaScriptInIsolatedWorld(1304, [{ code: '(' + cosmeticTokens.toString() + ')()' }]).then(tokens => {
++    contents.executeJavaScriptInIsolatedWorld(1304, [{ code: cosmeticScript }]).then(tokens => {
+       if (!active() || !tokens) return;
+       insert(filters.engine.getCosmeticsFilters({
+         ...settings, ...tokens, getBaseRules: false, getRulesFromDOM: true
+@@ -91,4 +164,4 @@
+   }
+ }
+ 
+-module.exports = { AdBlocker };
++module.exports = { AdBlocker, prepareAdBlocker };
+--- a/src/core.cjs
++++ b/src/core.cjs
+@@ -143,10 +143,12 @@
+   return url ? url.hostname.replace(/^www\./i, '') : value === 'about:blank' ? 'Boş sayfa' : 'Yeni sekme';
+ }
+ 
++const RESOURCE_MODES = Object.freeze(['balanced', 'performance', 'memory-saver', 'battery-saver', 'low-end']);
++
+ function defaultSettings() {
+   return {
+     theme: 'dark', search: 'duckduckgo', homepage: '', startup: 'restore', motion: 'system',
+-    downloadPath: '', askDownload: true, permissionMode: 'ask', adBlock: true, memorySaver: false,
++    downloadPath: '', askDownload: true, permissionMode: 'ask', adBlock: true, memorySaver: false, resourceMode: '',
+     autofillPasswords: true, offerSavePasswords: true,
+     style: 'mono', wallpaper: 'plain', appearanceGeneration: 1, toolsVisible: true, programFavorites: []
+   };
+@@ -168,6 +170,7 @@
+     permissionMode: ['ask', 'block'].includes(raw.permissionMode) ? raw.permissionMode : defaults.permissionMode,
+     adBlock: typeof raw.adBlock === 'boolean' ? raw.adBlock : defaults.adBlock,
+     memorySaver: raw.memorySaver === true,
++    resourceMode: RESOURCE_MODES.includes(raw.resourceMode) ? raw.resourceMode : defaults.resourceMode,
+     autofillPasswords: raw.autofillPasswords !== false,
+     offerSavePasswords: raw.offerSavePasswords !== false,
+     style: !previousDefault && typeof raw.style === 'string' && Object.hasOwn(STYLES, raw.style) ? raw.style : defaults.style,
+@@ -359,12 +362,15 @@
+   return 0;
+ }
+ 
++function normalizeSearch(value) {
++  return text(value, MAX_URL).normalize('NFKC').toLowerCase().replace(/ı/g, 'i').replace(/i\u0307/g, 'i');
++}
++
+ function matcher(query) {
+-  const normalize = value => text(value, MAX_URL).normalize('NFKC').toLowerCase().replace(/ı/g, 'i').replace(/i\u0307/g, 'i');
+-  const words = normalize(query).split(/\s+/u).filter(Boolean);
++  const words = normalizeSearch(query).split(/\s+/u).filter(Boolean);
+   if (!words.length) return () => true;
+   return (...values) => {
+-    const haystack = values.map(normalize);
++    const haystack = values.map(normalizeSearch);
+     return words.every(word => haystack.some(value => value.includes(word)));
+   };
+ }
+@@ -372,6 +378,6 @@
+ module.exports = {
+   HOME, MAX_TABS, MAX_HISTORY, MAX_BOOKMARKS, MAX_DOWNLOADS, MAX_RECENT, MAX_EXTENSIONS, UUID, SEARCH, QUICK_LINKS, PERMISSIONS, RISKY_FILE,
+   text, webUrl, searchUrl, addressIntent, externalUrl, bookmarkUrl, tabUrl, titleOf, settingsOf, newState, stateOf,
+-  profileIndexOf, blockedAd, downloadName, availableDownloadPath, dateRange, matcher,
++  profileIndexOf, blockedAd, downloadName, availableDownloadPath, dateRange, matcher, normalizeSearch, RESOURCE_MODES,
+   STYLES, WALLPAPERS, NATURE_PHOTOS, PROGRAMS, siteShortcut, frequentSites, MAX_BOOKMARK_ICONS, MAX_BOOKMARK_FOLDERS, bookmarkOrder, bookmarkChildren
+ };
+--- /dev/null
++++ b/src/download-prompt-preload.cjs
+@@ -0,0 +1,7 @@
++'use strict';
++const { contextBridge, ipcRenderer } = require('electron');
++const ask = selected => ipcRenderer.invoke('aryel:download-prompt', selected);
++contextBridge.exposeInMainWorld('downloadPrompt', Object.freeze({
++  details: () => ask('details'), ready: () => ask('ready'),
++  allow: () => ask('allow'), deny: () => ask('deny')
++}));
+--- /dev/null
++++ b/src/download-prompt.cjs
+@@ -0,0 +1,82 @@
++'use strict';
++
++const { BrowserWindow, ipcMain, screen } = require('electron');
++const path = require('node:path');
++const URL = 'aryel://chrome/download-prompt.html';
++const prompts = new Map();
++
++ipcMain.handle('aryel:download-prompt', (event, action) => {
++  const p = prompts.get(event.sender.id);
++  if (!p || event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== URL) return null;
++  if (action === 'details') return p.details;
++  if (action === 'ready') {
++    if (!p.window.isDestroyed() && !p.parent.isDestroyed()) p.window.show();
++    return null;
++  }
++  if (action === 'allow' && p.window.isVisible() && p.window.isFocused()) p.finish(true);
++  if (action === 'deny') p.finish(false);
++  return null;
++});
++
++function openDownloadPrompt(parent, session, details) {
++  if (parent.isDestroyed()) return { result: Promise.resolve(false), cancel() {} };
++  const bounds = parent.getContentBounds();
++  const work = screen.getDisplayMatching(bounds).workArea;
++  const width = Math.min(434, work.width - 24);
++  const height = Math.min(250, work.height - 24);
++  const box = () => {
++    const p = parent.getContentBounds();
++    return {
++      x: Math.max(work.x + 4, Math.min(work.x + work.width - width - 4, p.x + Math.floor((p.width - width) / 2))),
++      y: Math.max(work.y + 4, Math.min(work.y + work.height - height - 4, p.y + 85)),
++      width, height
++    };
++  };
++  const window = new BrowserWindow({
++    parent, ...box(), show: false, frame: false, transparent: true, resizable: false, skipTaskbar: true,
++    fullscreenable: false, maximizable: false, minimizable: false, hasShadow: false,
++    webPreferences: { session, sandbox: true, nodeIntegration: false, contextIsolation: true, devTools: false,
++      preload: path.join(__dirname, 'download-prompt-preload.cjs') }
++  });
++  if (process.platform !== 'darwin') window.setMenu(null);
++  const id = window.webContents.id;
++  let settle;
++  const result = new Promise(resolve => { settle = resolve; });
++  let done = false;
++  let timer;
++  const reposition = () => { if (!parent.isDestroyed() && !window.isDestroyed()) window.setBounds(box()); };
++  const finish = allowed => {
++    if (done) return;
++    done = true;
++    clearTimeout(timer);
++    prompts.delete(id);
++    parent.removeListener('move', reposition);
++    parent.removeListener('resize', reposition);
++    parent.removeListener('closed', cancel);
++    if (!window.isDestroyed()) window.destroy();
++    settle(allowed);
++  };
++  const cancel = () => finish(false);
++  prompts.set(id, { window, parent, details, finish });
++  timer = setTimeout(cancel, 35000);
++  timer.unref();
++  parent.on('move', reposition);
++  parent.on('resize', reposition);
++  parent.once('closed', cancel);
++  window.once('closed', cancel);
++  let focused = false;
++  window.on('focus', () => { focused = true; });
++  window.on('blur', () => { if (focused) cancel(); });
++  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
++  for (const event of ['will-navigate', 'will-frame-navigate', 'will-attach-webview']) {
++    window.webContents.on(event, e => e.preventDefault());
++  }
++  window.webContents.on('render-process-gone', cancel);
++  window.webContents.on('before-input-event', (event, input) => {
++    if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); cancel(); }
++  });
++  window.loadURL(URL).catch(cancel);
++  return { result, cancel };
++}
++
++module.exports = { openDownloadPrompt };
+--- a/src/main.cjs
++++ b/src/main.cjs
+@@ -9,7 +9,7 @@
+ const {
+   HOME, SEARCH, PERMISSIONS, MAX_BOOKMARKS, QUICK_LINKS, text, webUrl, addressIntent, bookmarkUrl,
+   titleOf, stateOf, newState, settingsOf, profileIndexOf, dateRange, matcher, STYLES, WALLPAPERS, siteShortcut,
+-  MAX_BOOKMARK_FOLDERS, MAX_HISTORY, NATURE_PHOTOS, PROGRAMS, bookmarkChildren, bookmarkOrder
++  MAX_BOOKMARK_FOLDERS, MAX_HISTORY, NATURE_PHOTOS, PROGRAMS, bookmarkChildren, bookmarkOrder, RESOURCE_MODES
+ } = require('./core.cjs');
+ const { JsonStore, writeAtomic } = require('./store.cjs');
+ const { BrowserSurface, CHROME } = require('./surface.cjs');
+@@ -20,7 +20,9 @@
+ const { FIXES, SITE } = require('./fixes.cjs');
+ const { scheme: localScheme, choosePreview, launchPreview } = require('./local-preview.cjs');
+ const { checkRelease, stageInstaller, startInstaller } = require('./updates.cjs');
+-const { SOURCES, readBrowserProfile, mergeBrowserData, csvCredentials, discoverFirefox, discoverOpera } = require('./migration.cjs');
++const migration = () => require('./migration.cjs');
++const { findSuggestions } = require('./suggestions.cjs');
++const { prepareAdBlocker } = require('./adblock.cjs');
+ 
+ const STORES = {
+   chrome: 'https://chromewebstore.google.com/category/extensions?hl=tr',
+@@ -41,6 +43,9 @@
+   '/context.html': 'text/html; charset=utf-8',
+   '/context.css': 'text/css; charset=utf-8',
+   '/context.js': 'text/javascript; charset=utf-8',
++  '/download-prompt.html': 'text/html; charset=utf-8',
++  '/download-prompt.js': 'text/javascript; charset=utf-8',
++  '/download-prompt.css': 'text/css; charset=utf-8',
+   '/address-popup.html': 'text/html; charset=utf-8',
+   '/address-popup.js': 'text/javascript; charset=utf-8',
+   '/address-suggestions.js': 'text/javascript; charset=utf-8',
+@@ -95,7 +100,7 @@
+     this.quitting = false;
+     this.openRequests = [];
+     this.updateCheck = null;
+-    this.updateDownload = false;
++    this.updateDownload = null;
+   }
+ 
+   first() {
+@@ -208,6 +213,7 @@
+       else problem = message;
+     });
+     const state = await store.read();
++    if (state.settings.adBlock) void prepareAdBlocker?.();
+     const webSession = session.fromPath(path.join(directory, 'engine'), { cache: true });
+     surface = new BrowserSurface(this, profile, store, state, webSession, false);
+     if (!this.first()) surface.syncSiteTheme();
+@@ -275,36 +281,66 @@
+     try {
+       const release = await this.updateCheck;
+       return release ? { status: 'available', version: release.version } : { status: 'current' };
+-    } catch {
+-      return { status: 'error' };
+-    }
++    } catch (error) {
++      return { status: error?.code === 'ARYEL_RELEASE_UNVERIFIED' ? 'unverified' : 'error' };
++    }
++  }
++
++  updateProgress(surface) {
++    const job = this.updateDownload;
++    return job?.surface === surface && job.phase !== 'confirming'
++      ? { phase: job.phase, received: job.received, total: job.total, version: job.version }
++      : null;
++  }
++
++  cancelUpdate(surface) {
++    const job = this.updateDownload;
++    if (job?.surface !== surface || job.phase !== 'downloading') return false;
++    job.phase = 'cancelling';
++    job.controller.abort();
++    return true;
+   }
+ 
+   async installUpdate(surface) {
+     if (process.platform !== 'win32' || surface.isPrivate || this.updateDownload || (await this.updateStatus()).status !== 'available' ||
+-        this.updateDownload || this.quitting) return false;
++        this.updateDownload || this.quitting || surface.win.isDestroyed()) return false;
+     const release = await this.updateCheck;
+-    if (!release) return false;
+-    this.updateDownload = true;
++    if (!release || this.updateDownload || this.quitting || surface.win.isDestroyed()) return false;
++    const job = { surface, controller: new AbortController(), phase: 'confirming', received: 0, total: release.size, version: release.version };
++    this.updateDownload = job;
++    const windowClosed = () => {
++      if (job.phase !== 'installing') job.controller.abort();
++    };
++    surface.win.once('closed', windowClosed);
+     let installer;
+     try {
+       const answer = await dialog.showMessageBox(surface.win, {
+         type: 'question', title: 'Aryel güncellemesi', message: 'Aryel ' + release.version + ' kurulsun mu?',
+-        detail: 'Kurulum dosyası indirilip doğrulanacak. Ardından Aryel kapanacak ve kurulum sihirbazı açılacak.',
++        detail: 'Kurulum dosyası indirilip doğrulanacak. İndirme sırasında Ayarlar → Hakkında bölümünden vazgeçebilirsin.',
+         buttons: ['Vazgeç', 'İndir ve kur'], defaultId: 1, cancelId: 0
+       });
+       if (answer.response !== 1) return false;
+-      installer = await stageInstaller(release, app.getPath('temp'));
++      job.controller.signal.throwIfAborted();
++      job.phase = 'downloading';
++      installer = await stageInstaller(release, app.getPath('temp'), undefined, {
++        signal: job.controller.signal,
++        onProgress: received => { job.received = received; }
++      });
++      job.controller.signal.throwIfAborted();
+       if (this.quitting) throw new Error('Aryel is closing');
++      job.phase = 'installing';
+       await startInstaller(installer.target);
+       await this.quit();
+       return true;
+     } catch {
+       if (installer) await fs.rm(installer.dir, { recursive: true, force: true }).catch(() => {});
+-      surface.notify('Güncelleme indirilemedi veya doğrulanamadı.');
++      if (!surface.win.isDestroyed()) {
++        surface.notify(job.controller.signal.aborted ? 'Güncelleme indirmesi iptal edildi.' : 'Güncelleme indirilemedi veya doğrulanamadı.');
++      }
+       return false;
+     } finally {
+-      this.updateDownload = false;
++      surface.win.removeListener('closed', windowClosed);
++      if (this.updateDownload === job) this.updateDownload = null;
+     }
+   }
+ 
+@@ -404,6 +440,10 @@
+       case 'page.upload': return surface.pickPageFile();
+       case 'page.system-browser': return this.openSystemBrowser(active?.url);
+       case 'settings.gpu': return app.getGPUFeatureStatus();
++      case 'settings.resource-metrics': {
++        if (surface.isPrivate || !surface.resourceSnapshot) return null;
++        return { ...surface.resourceSnapshot(), gpu: app.getGPUFeatureStatus() };
++      }
+       case 'page.copy-url':
+         if (webUrl(active?.url)) { clipboard.writeText(active.url); surface.notify('Adres kopyalandı.'); }
+         return;
+@@ -460,12 +500,14 @@
+       case 'settings.update': return this.updateSetting(surface, value);
+       case 'update.check': return surface.isPrivate ? { status: 'unsupported' } : this.updateStatus();
+       case 'update.install': return this.installUpdate(surface);
++      case 'update.progress': return this.updateProgress(surface);
++      case 'update.cancel': return this.cancelUpdate(surface);
+       case 'settings.default-status': return this.defaultBrowserStatus();
+       case 'settings.default-open': return this.setDefaultBrowser(surface);
+       case 'settings.erase-data': return this.eraseAryelData(surface, value.all === true);
+       case 'migration.discover': {
+         if (surface.isPrivate || !['firefox', 'opera'].includes(value.browser)) return [];
+-        return (value.browser === 'opera' ? discoverOpera() : discoverFirefox())
++        return (value.browser === 'opera' ? migration().discoverOpera() : migration().discoverFirefox())
+           .then(profiles => profiles.map(({ id, name, primary }) => ({ id, name, primary })));
+       }
+       case 'migration.profile': return this.migrateProfile(surface, value);
+@@ -633,6 +675,7 @@
+   }
+ 
+   async migrateProfile(surface, value) {
++    const { SOURCES, readBrowserProfile, mergeBrowserData, discoverFirefox, discoverOpera } = migration();
+     if (surface.isPrivate || typeof value.browser !== 'string' || !Object.hasOwn(SOURCES, value.browser)) return null;
+     const selection = Object.fromEntries(['bookmarks', 'history', 'settings', 'tabs']
+       .map(key => [key, value[key] === true && (key !== 'tabs' || value.browser === 'firefox')]));
+@@ -702,7 +745,7 @@
+           bytesRead += raw.length;
+           if (bytesRead > 32 * 1024 * 1024) return { status: 'limit' };
+           if (raw.length > 8 * 1024 * 1024) continue;
+-          values.push(...csvCredentials(raw.toString('utf8')));
++          values.push(...migration().csvCredentials(raw.toString('utf8')));
+           files++;
+         } catch {}
+       }
+@@ -832,25 +875,15 @@
+   }
+ 
+   suggestions(surface, raw) {
++    surface.suggestionGeneration = (surface.suggestionGeneration || 0) + 1;
++    const generation = surface.suggestionGeneration;
+     const query = text(raw, 2200);
+-    if (!query || surface.isPrivate) return [];
++    if (!query || surface.isPrivate || surface.closed) return [];
+     const state = surface.state;
+-    const matches = matcher(query);
+-    const candidates = [
++    return findSuggestions(query, [
+       ['tab', surface.tabs.filter(tab => tab !== surface.active && webUrl(tab.url))],
+       ['bookmark', state.bookmarks], ['history', state.history]
+-    ];
+-    const used = new Set();
+-    const results = [];
+-    for (const [kind, entries] of candidates) {
+-      for (const item of entries) {
+-        if (used.has(item.url) || !matches(item.title, item.url)) continue;
+-        used.add(item.url);
+-        results.push({ id: item.id, title: item.title, url: item.url, kind });
+-        if (results.length >= 6) return results;
+-      }
+-    }
+-    return results;
++    ], { active: () => !surface.closed && surface.suggestionGeneration === generation });
+   }
+ 
+   library(surface, options) {
+@@ -1111,6 +1144,7 @@
+     if (key === 'search' && (typeof input !== 'string' || !Object.hasOwn(SEARCH, input))) return false;
+     if (key === 'style' && (typeof input !== 'string' || !Object.hasOwn(STYLES, input))) return false;
+     if (key === 'wallpaper' && (typeof input !== 'string' || input === 'custom' || !Object.hasOwn(WALLPAPERS, input))) return false;
++    if (key === 'resourceMode' && input !== '' && !RESOURCE_MODES.includes(input)) return false;
+     if (key === 'homepage') {
+       input = text(input, 2200);
+       if (input && !bookmarkUrl(input)) { surface.notify('Ana sayfa adresi http:// veya https:// ile başlamalı.'); return false; }
+@@ -1123,7 +1157,7 @@
+       surface.site.setAdBlocking(candidate.adBlock);
+       surface.site.nativeExtensions.refresh();
+     }
+-    if (key === 'memorySaver') surface.updateMemoryTimer();
++    if (key === 'memorySaver' || key === 'resourceMode') surface.updateMemoryTimer();
+     if (key === 'autofillPasswords' || key === 'offerSavePasswords') surface.sendPasswordPreferences();
+     surface.changed(key === 'adBlock' ? 'extensions' : undefined, true);
+     return true;
+--- /dev/null
++++ b/src/resource-engine.cjs
+@@ -0,0 +1,129 @@
++'use strict';
++
++const minute = 60000;
++const mib = 1024 * 1024;
++const modes = new Set(['balanced', 'performance', 'memory-saver', 'battery-saver', 'low-end']);
++const bounds = Object.freeze({
++  balanced: [25, 12, 1], performance: [Infinity, Infinity, 0], 'memory-saver': [15, 6, 2],
++  'battery-saver': [18, 9, 2], 'low-end': [12, 5, 2]
++});
++
++function resolvePolicy(settings, { totalMemoryBytes = 0, freeMemoryBytes = null, onBattery = null } = {}) {
++  const hasChoice = modes.has(settings?.resourceMode);
++  const selectedMode = hasChoice ? settings.resourceMode : settings?.memorySaver ? 'memory-saver' : 'balanced';
++  const pressure = totalMemoryBytes > 0 && Number.isFinite(freeMemoryBytes) && freeMemoryBytes >= 0 &&
++    (freeMemoryBytes / totalMemoryBytes <= 0.12 || freeMemoryBytes <= 512 * mib);
++  let mode = selectedMode;
++  if (mode === 'balanced' && hasChoice) {
++    if (totalMemoryBytes > 0 && totalMemoryBytes <= 8 * 1024 * mib && pressure) mode = 'low-end';
++    else if (onBattery === true) mode = 'battery-saver';
++  }
++  const [normal, urgent, limit] = bounds[mode];
++  return { selectedMode, mode, pressure: !!pressure, enabled: (hasChoice || settings?.memorySaver === true) && limit > 0,
++    normalIdleMs: normal * minute, urgentIdleMs: urgent * minute, limit };
++}
++
++function protection(facts) {
++  if (facts.active) return 'active';
++  if (facts.visible) return 'visible';
++  if (facts.pinned) return 'pinned';
++  if (facts.detached) return 'detached';
++  if (facts.popup) return 'popup';
++  if (facts.extension) return 'extension';
++  if (facts.loading) return 'loading';
++  if (facts.media) return 'media';
++  if (facts.capture) return 'capture';
++  if (facts.download) return 'download';
++  if (facts.form) return 'form';
++  if (facts.interacted) return 'interacted';
++  if (facts.shared) return 'shared';
++  return null;
++}
++
++function selectDiscards(tabs, policy, now) {
++  if (!policy.enabled) return [];
++  const eligible = [];
++  for (const tab of tabs) {
++    if (!tab.live || tab.pid <= 0 || protection(tab)) continue;
++    const heavy = tab.workingSetBytes >= 600 * mib;
++    const idle = now - tab.activeAt;
++    if (!Number.isFinite(idle) || idle < (policy.pressure || heavy ? policy.urgentIdleMs : policy.normalIdleMs)) continue;
++    eligible.push(tab);
++  }
++  return eligible.sort((a, b) => Number(b.workingSetBytes || 0) - Number(a.workingSetBytes || 0) || a.activeAt - b.activeAt)
++    .slice(0, policy.limit);
++}
++
++function tabStatus(tab) {
++  if (tab.crashed) return 'crashed';
++  if (tab.restoring) return 'restoring';
++  if (tab.loading) return 'loading';
++  if (tab.active) return 'active';
++  if (tab.suspended) return 'suspended';
++  if (!tab.live && tab.restorable) return 'discarded';
++  if (protection(tab)) return 'protected';
++  return tab.idleMs >= 5 * minute ? 'idle' : 'background';
++}
++
++const kb = amount => Number.isFinite(amount) && amount >= 0 ? amount * 1024 : null;
++
++function summarizeSample(raw, previous, now) {
++  const unique = new Map();
++  const counters = new Map();
++  const old = previous?.counters || new Map();
++  const time = previous && now > previous.sampledAt ? (now - previous.sampledAt) / 1000 : 0;
++  const cores = Number.isFinite(raw.cores) ? Math.max(1, raw.cores) : 1;
++  for (const process of raw.metrics || []) {
++    const { pid, creationTime } = process;
++    if (!Number.isInteger(pid) || pid <= 0 || unique.has(pid)) continue;
++    const id = pid + ':' + creationTime;
++    const cumulative = process.cpu?.cumulativeCPUUsage;
++    const before = old.get(id);
++    const cpuPercent = time > 0 && Number.isFinite(cumulative) && Number.isFinite(before) && cumulative >= before
++      ? Math.min(100, (cumulative - before) * 100 / time / cores) : null;
++    if (Number.isFinite(cumulative) && Number.isFinite(creationTime)) counters.set(id, cumulative);
++    unique.set(pid, { pid, type: String(process.type || '').slice(0, 40), name: String(process.name || '').slice(0, 100),
++      workingSetBytes: kb(process.memory?.workingSetSize), privateBytes: kb(process.memory?.privateBytes), cpuPercent });
++  }
++  const processes = [...unique.values()];
++  const knownCpu = processes.filter(x => x.cpuPercent !== null);
++  const knownMemory = processes.filter(x => x.workingSetBytes !== null);
++  return { sampledAt: now, counters, processes, byPid: unique, totalMemoryBytes: raw.totalMemoryBytes,
++    freeMemoryBytes: raw.freeMemoryBytes, onBattery: raw.onBattery,
++    aryelMemoryBytes: knownMemory.length ? knownMemory.reduce((total, x) => total + x.workingSetBytes, 0) : null,
++    cpuPercent: knownCpu.length ? Math.min(100, knownCpu.reduce((total, x) => total + x.cpuPercent, 0)) : null };
++}
++
++function createSampler({ read, now = Date.now, minimumAge = 4000 }) {
++  let last;
++  return () => {
++    const time = now();
++    if (last && time >= last.sampledAt && time - last.sampledAt < minimumAge) return last;
++    last = summarizeSample(read(), last, time);
++    return last;
++  };
++}
++
++function createCoordinator({ run, interval = minute, schedule = setInterval, clear = clearInterval }) {
++  const registered = new Set();
++  let timer = null;
++  let running = false;
++  const tick = async () => {
++    if (running || !registered.size) return;
++    running = true;
++    try { await run([...registered]); } finally { running = false; }
++  };
++  return {
++    set(member, enabled) {
++      if (enabled) registered.add(member);
++      else registered.delete(member);
++      if (registered.size && timer === null) {
++        timer = schedule(() => { void tick().catch(() => {}); }, interval);
++        timer?.unref?.();
++      } else if (!registered.size && timer !== null) { clear(timer); timer = null; }
++    },
++    tick
++  };
++}
++
++module.exports = { resolvePolicy, protection, selectDiscards, tabStatus, summarizeSample, createSampler, createCoordinator };
