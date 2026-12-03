@@ -45,9 +45,13 @@ jobs:
           npm run dist:win-dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Inno Setup installer
+        id: compile_installer
         shell: pwsh
         working-directory: Aryel-1.6.4
         run: |
+          $patched = 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/c366993a1d69f82b0a8b5e3acce9b3630c9a1a5a/ci/windows-tests/Aryel.iss'
+          Invoke-WebRequest -Uri $patched -OutFile 'installer/Aryel.iss'
+          if ((Get-FileHash 'installer/Aryel.iss' -Algorithm SHA256).Hash.ToLower() -ne '0ea26ac419f81f936ccf5766da026cfa2a7f6f0f9eb9bb7b76eed2101a2ca354') { throw 'Installer source SHA-256 mismatch' }
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) {
             $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
@@ -91,6 +95,7 @@ jobs:
             if (-not $app.HasExited) { Stop-Process -Id $app.Id }
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ !cancelled() && steps.compile_installer.outcome == 'success' }}
         with:
           name: Aryel-Windows-test-installer
           path: |
