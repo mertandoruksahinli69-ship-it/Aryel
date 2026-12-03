@@ -37,7 +37,7 @@ jobs:
         working-directory: Aryel-1.6.4
         run: |
           $patches = @(
-            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/8e27a8194cb8b57304e0f3750055272612c10623/ci/windows-tests/1.6.4-performance-1.patch', 'fdd966f25ecf112cdf88af3e9d9206085fa73affb9719138d892f61d485490c9'),
+            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/ae352fbbe89e9d031746192928d3800f05b2cf34/ci/windows-tests/1.6.4-performance-1-recheck.patch', 'e2c845d5a7c778a4b52d32caa838e2b2ea06c9fec00998e5d6118817ce2ae1de'),
             @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/092accfcfda0aa3ba90ae9a273cf2e3578916bdd/ci/windows-tests/1.6.4-performance-2.patch', 'aa7f756444ab26ae59ed852c6b248345178ae263e7b2887f67306dbb13903b33'),
             @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/208d3375ce65c54724f973bade77449d8a1d0e30/ci/windows-tests/1.6.4-performance-3.patch', '6c17fa247b468ab2ee1420fefd345c500f713f9e34dd6f60aaef9c56688b4083'),
             @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/f0b3fc0a06ab726b9015ba3954a3be9f5dd379ca/ci/windows-tests/1.6.4-performance-4.patch', 'b425dc2e3f719c4b534703ccf33cdd984c26e295f97ce2139ef9de5dc31983da'),
@@ -183,7 +183,7 @@ jobs:
         run: |
           $baseline = Join-Path $env:RUNNER_TEMP 'Aryel Baseline 1.6.3\Aryel.exe'
           $candidate = Join-Path $env:RUNNER_TEMP 'Aryel Upgrade Fixture\Aryel.exe'
-          node test/performance-windows.cjs --baseline $baseline --candidate $candidate --output release/BENCHMARK_RESULTS.json --samples 2 --idle-seconds 3 --tab-counts '1,5'
+          node test/performance-windows.cjs --baseline $baseline --candidate $candidate --output release/BENCHMARK_RESULTS.json --samples 4 --idle-seconds 3 --tab-counts '1,5'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Assemble the reproducible source archive
         shell: pwsh
