@@ -1,0 +1,538 @@
+--- /dev/null
++++ b/test/renderer-render-cost.test.cjs
+@@ -0,0 +1,126 @@
++'use strict';
++
++const assert = require('node:assert/strict');
++const test = require('node:test');
++const vm = require('node:vm');
++const path = require('node:path');
++const { readFileSync } = require('node:fs');
++
++const chromeFile = path.join(__dirname, '../src/ui/chrome.js');
++const dashboardFile = path.join(__dirname, '../src/ui/dashboard.js');
++const source = readFileSync(chromeFile, 'utf8');
++const tabsBody = text => text.slice(text.indexOf('function renderTabs('), text.indexOf('function renderQuickLinks('));
++
++function runTabWorkload(text) {
++  let writes = 0, placements = 0, reads = 0;
++  const children = [];
++  function element() {
++    const tokens = new Set();
++    return {
++      dataset: {},
++      classList: {
++        toggle(key, on) { writes++; if (on) tokens.add(key); else tokens.delete(key); },
++        contains(key) { return tokens.has(key); },
++        remove(key) { tokens.delete(key); }
++      },
++      setAttribute() { writes++; },
++      set tabIndex(value) { writes++; },
++      set title(value) { writes++; },
++      set textContent(value) { writes++; },
++      contains() { return false; },
++      remove() { children.splice(children.indexOf(this), 1); },
++      replaceChildren() { writes++; }
++    };
++  }
++  const context = {
++    orderedTabs: [], tabs: new Map(), document: {},
++    els: {
++      tabs: {
++        get children() { reads++; return children; },
++        insertBefore(tab, anchor) {
++          placements++;
++          const current = children.indexOf(tab);
++          if (current !== -1) children.splice(current, 1);
++          children.splice(anchor === null ? children.length : children.indexOf(anchor), 0, tab);
++        }
++      }
++    },
++    reducedMotion: () => true,
++    newTabNode: () => ({
++      element: element(), go: element(), close: element(), title: element(), icon: element(), status: element(),
++      favicon: '', visual: ''
++    }),
++    node: element, makeIcon: element,
++    setIcon(status, name) { status.dataset.currentIcon = name; writes++; }, revealTab() {}
++  };
++  vm.createContext(context);
++  vm.runInContext(tabsBody(text), context);
++  const tabs = Array.from({ length: 100 }, (_, i) => ({
++    id: String(i), title: 'Tab ' + i, pinned: i < 2, active: i === 4, favicon: '', loading: false
++  }));
++  context.renderTabs(tabs, false);
++  assert.equal(children.length, 100);
++  const measure = action => {
++    writes = placements = reads = 0;
++    action();
++    return { writes, placements, reads };
++  };
++  const unchanged = measure(() => {
++    for (let i = 0; i < 120; i++) context.renderTabs(tabs.map(item => ({ ...item })), false);
++  });
++  const title = measure(() => {
++    tabs[4] = { ...tabs[4], title: 'New title' };
++    context.renderTabs(tabs, false);
++  });
++  const switched = measure(() => {
++    tabs[4] = { ...tabs[4], active: false };
++    tabs[5] = { ...tabs[5], active: true };
++    context.renderTabs(tabs, true);
++  });
++  const reordered = measure(() => context.renderTabs([tabs[1], tabs[0], ...tabs.slice(2)], false));
++  assert.deepEqual(children.slice(0, 3), [
++    context.tabs.get('1').element, context.tabs.get('0').element, context.tabs.get('2').element
++  ]);
++  return { unchanged, title, switched, reordered };
++}
++
++test('100 tabs: unchanged state does not rewrite nodes; title, selection, and order update independently', () => {
++  const current = runTabWorkload(source);
++  assert.deepEqual(current.unchanged, { writes: 0, placements: 0, reads: 0 });
++  assert.deepEqual(current.title, { writes: 4, placements: 0, reads: 0 });
++  assert.deepEqual(current.switched, { writes: 8, placements: 0, reads: 0 });
++  assert.equal(current.reordered.placements, 1);
++  if (process.env.ARYEL_RENDER_BASELINE) {
++    const before = runTabWorkload(readFileSync(process.env.ARYEL_RENDER_BASELINE, 'utf8'));
++    console.log('Renderer DOM API counts (same isolated workload, not elapsed time):', JSON.stringify({ before, after: current }));
++  }
++});
++
++test('dashboard schedules local clock only at minute boundaries when idle and stops when hidden', () => {
++  const dashboard = readFileSync(dashboardFile, 'utf8');
++  const code = dashboard.slice(dashboard.indexOf('function refreshDashboardWake('), dashboard.indexOf('function tickDashboard('));
++  let ticks = 0, waits = [], clears = 0;
++  const scope = {
++    dashboardWake: undefined, dashboardToolsVisible: true, document: { hidden: false },
++    dashboardTimer: { end: 0 }, Date: { now: () => 63300 },
++    clearTimeout() { clears++; }, tickDashboard() { ticks++; },
++    setTimeout(_handler, delay) { waits.push(delay); return waits.length; }
++  };
++  vm.createContext(scope);
++  vm.runInContext(code, scope);
++  scope.refreshDashboardWake();
++  assert.deepEqual(waits, [56710]);
++  scope.dashboardTimer.end = 89300;
++  scope.refreshDashboardWake();
++  assert.deepEqual(waits, [56710, 500]);
++  scope.document.hidden = true;
++  scope.refreshDashboardWake();
++  assert.equal(scope.dashboardWake, undefined);
++  assert.deepEqual(waits, [56710, 500]);
++  assert.equal(ticks, 2);
++  assert.equal(clears, 3);
++  scope.document.hidden = false;
++  scope.dashboardToolsVisible = false;
++  scope.refreshDashboardWake();
++  assert.equal(ticks, 2);
++});
+--- a/test/renderer-smoke.cjs
++++ b/test/renderer-smoke.cjs
+@@ -30,6 +30,7 @@
+     versions: { platform: 'linux', arch: 'x64' }, welcomed: true, private: false, pageFullscreen: false,
+     settings: { theme: 'dark', motion: 'system', style: 'mono', wallpaper: 'plain', search: 'duckduckgo',
+       toolsVisible: true, programFavorites: [] },
++    styles: { mono: 'Sade' }, wallpapers: { plain: 'Düz' },
+     engines: [['duckduckgo', 'DuckDuckGo'], ['google', 'Google'], ['bing', 'Bing']],
+     tabs: [makeTab('docs', 'Dokümanlar', { pinned: true }), makeTab('new', 'Yeni sekme', { active: true }),
+       makeTab('news', 'Gündem ve teknoloji'), makeTab('read', 'Okuma listesi ve notlar')],
+@@ -50,6 +51,9 @@
+     }
+   };
+   let receive;
++  let receiveSignal;
++  let updateProgress;
++  let resolveInstaller;
+   const calls = [];
+   const push = next => { snapshot = { ...snapshot, ...next }; receive(snapshot); };
+   const select = id => {
+@@ -58,7 +62,7 @@
+       active: { id, url: home ? '' : 'https://example.test/' + id, home,
+         protocol: home ? '' : 'https:', encrypted: !home, loading: false } });
+   };
+-  window.__aryelFixture = { push, get: () => snapshot, calls };
++  window.__aryelFixture = { push, get: () => snapshot, calls, signal: (kind, value) => receiveSignal({ kind, value }) };
+   if (sessionStorage.getItem('pause-motion')) {
+     const animate = Element.prototype.animate;
+     Element.prototype.animate = function (frames, timing) {
+@@ -69,11 +73,23 @@
+   }
+   window.aryel = {
+     onState(callback) { receive = callback; },
+-    onSignal() {},
++    onSignal(callback) { receiveSignal = callback; },
+     async command(name, value) {
+       calls.push({ name, value });
+       const ok = value => ({ ok: true, value });
+       if (name === 'snapshot') return ok(snapshot);
++      if (name === 'update.check') return ok({ status: 'available', version: '1.6.5' });
++      if (name === 'update.progress') return ok(updateProgress || null);
++      if (name === 'update.install') {
++        updateProgress = { phase: 'downloading', received: 42, total: 100, version: '1.6.5' };
++        await new Promise(resolve => { resolveInstaller = resolve; });
++        return ok(false);
++      }
++      if (name === 'update.cancel') {
++        updateProgress = null;
++        resolveInstaller?.();
++        return ok(true);
++      }
+       if (name === 'tab.select') select(value.id);
+       if (name === 'tab.close') {
+         const remaining = snapshot.tabs.filter(tab => tab.id !== value.id);
+@@ -122,6 +138,7 @@
+       await page.locator('#address').blur();
+     }
+     if (process.env.ARYEL_FIXTURE_CAPTURE_ONLY) return;
++    if (!process.env.ARYEL_UPDATE_PROGRESS_ONLY) {
+     await check('selected tab has an identifying marker without replacing its role or label', async () => {
+       const active = page.getByRole('tab', { name: 'Yeni sekme', exact: true });
+       assert.equal(await active.getAttribute('aria-selected'), 'true');
+@@ -206,6 +223,23 @@
+       await page.getByRole('button', { name: 'Örnek sekme sekmesini kapat', exact: true }).click();
+       assert.equal(await page.locator('#tab-exits .tab').count(), 0);
+     });
++    }
++    await check('Windows update shows progress, then cancel returns to an idle panel', async () => {
++      await page.evaluate(() => {
++        const f = window.__aryelFixture;
++        f.push({ windows: true, versions: { ...f.get().versions, platform: 'win32', aryel: '1.6.4' } });
++        f.signal('panel', 'settings');
++      });
++      await page.locator('#panel-tools').getByRole('button', { name: 'Hakkında', exact: true }).click();
++      await page.getByRole('button', { name: 'Güncellemeleri denetle' }).click();
++      await page.getByRole('button', { name: 'İndir ve kur', exact: true }).click();
++      const meter = page.getByRole('progressbar', { name: 'Güncelleme indirme ilerlemesi' });
++      await meter.waitFor();
++      assert.equal(await meter.evaluate(el => el.value), 42);
++      await page.getByRole('button', { name: 'İptal et', exact: true }).click();
++      await meter.waitFor({ state: 'hidden' });
++      assert.equal(await page.evaluate(() => window.__aryelFixture.calls.filter(call => call.name === 'update.cancel').length), 1);
++    });
+     assert.deepEqual(errors, []);
+     console.log(checks.length + ' renderer checks passed with no browser script errors');
+   } finally {
+--- /dev/null
++++ b/test/resource-engine.test.cjs
+@@ -0,0 +1,89 @@
++'use strict';
++
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const {
++  resolvePolicy, protection, selectDiscards, tabStatus, summarizeSample, createSampler, createCoordinator
++} = require('../src/resource-engine.cjs');
++const minute = 60000, MiB = 1024 ** 2, GiB = 1024 ** 3;
++const now = 30 * minute;
++const tab = (id, extra = {}) => ({ id, pid: 100 + id, live: true, activeAt: 0,
++  idleMs: now, workingSetBytes: 100 * MiB, ...extra });
++
++test('ASRE preserves legacy preferences and adapts only an explicitly chosen balanced profile', () => {
++  const low = { totalMemoryBytes: 8 * GiB, freeMemoryBytes: 300 * MiB, onBattery: true };
++  assert.equal(resolvePolicy({ memorySaver: false }, low).enabled, false);
++  assert.equal(resolvePolicy({ memorySaver: true }, low).mode, 'memory-saver');
++  assert.equal(resolvePolicy({ resourceMode: 'unknown' }, low).enabled, false);
++  assert.equal(resolvePolicy({ resourceMode: 'performance', memorySaver: true }, low).enabled, false);
++  const balanced = resolvePolicy({ resourceMode: 'balanced' }, low);
++  assert.equal(balanced.selectedMode, 'balanced');
++  assert.equal(balanced.mode, 'low-end');
++  assert.equal(balanced.pressure, true);
++  assert.equal(resolvePolicy({ resourceMode: 'balanced' }, { ...low, freeMemoryBytes: 4 * GiB }).mode, 'battery-saver');
++  assert.equal(resolvePolicy({ resourceMode: 'balanced' }, { ...low, freeMemoryBytes: null, onBattery: null }).pressure, false);
++});
++
++test('ASRE excludes live user data, visible, media, capture, and shared renderer tabs from discard candidates', () => {
++  const policy = resolvePolicy({ resourceMode: 'memory-saver' });
++  const protectedKeys = ['active', 'visible', 'pinned', 'detached', 'popup', 'extension', 'loading', 'media',
++    'capture', 'download', 'form', 'interacted', 'shared'];
++  const protectedTabs = protectedKeys.map((key, i) => tab(i, { [key]: true, workingSetBytes: 900 * MiB }));
++  assert.deepEqual(protectedTabs.map(protection), protectedKeys);
++  const candidates = [
++    tab(20), tab(21, { workingSetBytes: 650 * MiB, activeAt: now - 7 * minute }),
++    tab(22, { workingSetBytes: 700 * MiB, activeAt: now - 3 * minute }),
++    tab(23, { workingSetBytes: 800 * MiB, activeAt: now - 5 * minute, pid: 0 }),
++    tab(24, { live: false }), tab(25, { workingSetBytes: 50 * MiB })
++  ];
++  assert.deepEqual(selectDiscards([...protectedTabs, ...candidates], policy, now).map(x => x.id), [21, 20]);
++  assert.equal(selectDiscards(candidates, resolvePolicy({ resourceMode: 'performance' }), now).length, 0);
++  assert.equal(tabStatus(tab(28, { live: false, suspended: true })), 'suspended');
++  assert.equal(tabStatus(tab(29, { loading: true, restoring: true })), 'restoring');
++  assert.equal(tabStatus(tab(29, { crashed: true })), 'crashed');
++  assert.equal(tabStatus(tab(29, { live: false, restorable: true })), 'discarded');
++});
++
++test('ASRE memory accounting uses unique PIDs and CPU comparisons need matching process identities', () => {
++  const one = { pid: 5, creationTime: 42, type: 'Tab', cpu: { cumulativeCPUUsage: 3 }, memory: { workingSetSize: 100, privateBytes: 60 } };
++  const other = { ...one, pid: 6, creationTime: 100, cpu: { cumulativeCPUUsage: 2 } };
++  const first = summarizeSample({ cores: 4, metrics: [one, one, other] }, null, 1000);
++  assert.equal(first.cpuPercent, null);
++  assert.equal(first.aryelMemoryBytes, 200 * 1024);
++  const second = summarizeSample({ cores: 4, metrics: [
++    { ...one, cpu: { cumulativeCPUUsage: 5 } }, { ...other, creationTime: 200 }
++  ] }, first, 2000);
++  assert.equal(second.cpuPercent, 50);
++  assert.equal(second.byPid.get(6).cpuPercent, null);
++  assert.equal(second.byPid.get(5).privateBytes, 60 * 1024);
++});
++
++test('ASRE reuses a sampled snapshot and registers exactly one timer across windows', async () => {
++  let time = 2000;
++  let reads = 0;
++  const sample = createSampler({ read: () => { reads++; return { metrics: [] }; }, now: () => time });
++  assert.equal(sample(), sample());
++  time += 3999;
++  sample();
++  assert.equal(reads, 1);
++  time += 1;
++  sample();
++  assert.equal(reads, 2);
++
++  const observations = [];
++  let hooks = 0, clears = 0;
++  const coordinator = createCoordinator({ run: async values => { observations.push(values); },
++    schedule: () => { hooks++; return {}; }, clear: () => clears++ });
++  const a = {}, b = {};
++  coordinator.set(a, true);
++  coordinator.set(b, true);
++  coordinator.set(a, true);
++  assert.equal(hooks, 1);
++  await coordinator.tick();
++  coordinator.set(a, false);
++  await coordinator.tick();
++  coordinator.set(b, false);
++  assert.equal(clears, 1);
++  await coordinator.tick();
++  assert.deepEqual(observations, [[a, b], [b]]);
++});
+--- /dev/null
++++ b/test/site-navigation.test.cjs
+@@ -0,0 +1,84 @@
++'use strict';
++
++const assert = require('node:assert/strict');
++const { test } = require('node:test');
++const vm = require('node:vm');
++const { CHATGPT, HOME_NAVIGATION } = require('../src/site-navigation.cjs');
++
++function fixture({ origin = CHATGPT, transition = null, visible = true, dialog = null,
++  topLevel = true, focused = true, base = null, noNavigationApi = false } = {}) {
++  const handlers = new Map();
++  const tasks = new Map();
++  let n = 0;
++  const assigned = [];
++  const location = { origin, href: origin + '/c/fixture', assign: url => assigned.push(url) };
++  const window = { addEventListener: (type, fn) => handlers.set(type, fn) };
++  window.top = topLevel ? window : {};
++  if (!noNavigationApi) window.navigation = { transition };
++  const document = {
++    visibilityState: visible ? 'visible' : 'hidden',
++    querySelector: selector => selector === 'base[target]' && base ? { target: base } : null,
++    querySelectorAll: () => dialog ? [dialog] : [],
++    hasFocus: () => focused
++  };
++  class Anchor {
++    constructor(attributes = {}, options = {}) {
++      this.attributes = attributes;
++      this.href = options.href || origin + '/';
++      this.nav = options.nav !== false;
++    }
++    hasAttribute(key) { return Object.hasOwn(this.attributes, key); }
++    getAttribute(key) { return this.attributes[key] ?? null; }
++    closest() { return this.nav ? {} : null; }
++    matches() { return ['ChatGPT logo', 'Home'].includes(this.attributes['aria-label']); }
++  }
++  vm.runInNewContext(HOME_NAVIGATION, {
++    window, location, document, HTMLAnchorElement: Anchor,
++    setTimeout: fn => { tasks.set(++n, fn); return n; },
++    clearTimeout: id => tasks.delete(id)
++  });
++  const click = (node, options = {}) => handlers.get('click')?.({
++    isTrusted: true, button: 0, defaultPrevented: true, composedPath: () => [node], ...options
++  });
++  const run = () => { for (const cb of tasks.values()) cb(); tasks.clear(); };
++  return { click, run, assigned, location, Anchor };
++}
++test('stalled ChatGPT Home recovery works without the optional Navigation API', () => {
++  const p = fixture({ noNavigationApi: true });
++  p.click(new p.Anchor({ 'aria-label': 'ChatGPT logo' }));
++  p.run();
++  assert.deepEqual(p.assigned, [CHATGPT + '/']);
++});
++test('ChatGPT toggles, modified clicks and synthetic clicks never turn into a full-page navigation', () => {
++  const p = fixture();
++  p.click({ name: 'Toggle sidebar', ariaControls: 'sidebar', 'data-slate-sidebar-toggle': '' });
++  p.run();
++  p.click(new p.Anchor({ 'aria-expanded': 'false' }));
++  p.run();
++  p.click(new p.Anchor({ 'aria-haspopup': 'menu' }));
++  p.run();
++  p.click(new p.Anchor(), { isTrusted: false });
++  p.run();
++  p.click(new p.Anchor(), { ctrlKey: true });
++  p.run();
++  p.click(new p.Anchor({ target: '_blank' }));
++  p.run();
++  assert.deepEqual(p.assigned, []);
++});
++test('the fallback stays on the requesting main origin and yields to existing routing and dialogs', () => {
++  for (const settings of [
++    { topLevel: false }, { origin: 'https://example.test' }, { focused: false }, { visible: false },
++    { transition: {} }, { dialog: { checkVisibility: () => true } },
++    { dialog: { getClientRects: () => [{}] } }, { base: '_blank' }
++  ]) {
++    const p = fixture(settings);
++    p.click(new p.Anchor());
++    p.run();
++    assert.deepEqual(p.assigned, [], JSON.stringify(settings));
++  }
++  const p = fixture();
++  p.click(new p.Anchor());
++  p.location.href = CHATGPT + '/';
++  p.run();
++  assert.deepEqual(p.assigned, []);
++});
+--- /dev/null
++++ b/test/suggestions.test.cjs
+@@ -0,0 +1,39 @@
++'use strict';
++
++const test = require('node:test');
++const assert = require('node:assert/strict');
++const { findSuggestions } = require('../src/suggestions.cjs');
++const { settingsOf } = require('../src/core.cjs');
++
++test('suggestions preserve result priority, Turkish matching, duplicate rules and live record edits', async () => {
++  const tab = { id: 't', title: 'İstanbul KÜLTÜR', url: 'https://example.test/t' };
++  const second = { id: 'b', title: 'Işık kültür', url: 'https://example.test/b' };
++  const groups = [['tab', [tab]], ['bookmark', [second]], ['history', [second]]];
++  assert.deepEqual((await findSuggestions('Kültür', groups)).map(x => x.kind), ['tab', 'bookmark']);
++  assert.equal((await findSuggestions('istanbul kültür', groups))[0].id, 't');
++  assert.equal((await findSuggestions('işik', groups))[0].id, 'b');
++  tab.title = 'Boğaz';
++  assert.deepEqual((await findSuggestions('istanbul', groups)), []);
++  assert.equal((await findSuggestions('boğaz example.test', groups))[0].id, 't');
++});
++
++test('stale address searches yield and stop before scanning the entire history', async () => {
++  let scanned = 0;
++  let active = true;
++  const large = Array.from({ length: 4096 }, (_, index) => ({
++    get url() { scanned++; return 'https://example.test/' + index; }, title: 'History ' + index
++  }));
++  const result = await findSuggestions('missing', [['history', large]], {
++    active: () => active,
++    yieldCpu: async () => { active = false; }
++  });
++  assert.deepEqual(result, []);
++  assert.ok(scanned < 4096, 'stale request still scanned all records');
++});
++
++test('new modes are additive and existing memory-saving settings are retained', () => {
++  assert.equal(settingsOf({ memorySaver: true }).resourceMode, '');
++  assert.equal(settingsOf({ memorySaver: true }).memorySaver, true);
++  assert.equal(settingsOf({ resourceMode: 'battery-saver' }).resourceMode, 'battery-saver');
++  assert.equal(settingsOf({ resourceMode: '__proto__' }).resourceMode, '');
++});
+--- a/test/updates.test.cjs
++++ b/test/updates.test.cjs
+@@ -6,7 +6,7 @@
+ const fs = require('node:fs/promises');
+ const path = require('node:path');
+ const os = require('node:os');
+-const { latestInstaller, stageInstaller } = require('../src/updates.cjs');
++const { latestInstaller, checkRelease, stageInstaller } = require('../src/updates.cjs');
+ 
+ const data = Buffer.from('verified release fixture');
+ const release = {
+@@ -50,3 +50,90 @@
+     await fs.rm(root, { recursive: true, force: true });
+   }
+ });
++
++
++test('the real stable-channel client distinguishes current, available, and uncertain checks', async () => {
++  const request = async (url, options) => {
++    assert.equal(url, 'https://api.github.com/repos/mertandoruksahinli69-ship-it/Aryel/releases/latest');
++    assert.equal(options.redirect, 'error');
++    assert.equal(options.headers.Accept, 'application/vnd.github+json');
++    assert.equal(options.signal.aborted, false);
++    return Response.json(release);
++  };
++  assert.equal((await checkRelease('1.2.0', request)).version, '1.3.0');
++  assert.equal(await checkRelease('1.3.0', request), null);
++  assert.equal(await checkRelease('1.6.4', request), null);
++
++  await assert.rejects(checkRelease('1.2.0', async () => new Response('', { status: 404 })), { code: 'ARYEL_RELEASE_UNAVAILABLE' });
++  await assert.rejects(checkRelease('1.2.0', async () => new Response('', { status: 503 })), { code: 'ARYEL_RELEASE_UNAVAILABLE' });
++  await assert.rejects(checkRelease('1.2.0', async () => new Response('<html>oops')), { code: 'ARYEL_RELEASE_METADATA' });
++  await assert.rejects(checkRelease('1.2.0', async () => Response.json({ ...release, prerelease: true })), { code: 'ARYEL_RELEASE_METADATA' });
++  await assert.rejects(checkRelease('1.2.0', async () => Response.json({ ...release, draft: false, prerelease: undefined })), { code: 'ARYEL_RELEASE_METADATA' });
++  await assert.rejects(checkRelease('1.2.0', async () => Response.json({ ...release, assets: [null, { ...release.assets[0], digest: '' }] })), { code: 'ARYEL_RELEASE_UNVERIFIED' });
++});
++
++test('release metadata is bounded, a duplicate marker is not trusted, and verified fallback stays compatible', async () => {
++  const cap = 1024 * 1024;
++  const body = (headers = {}) => new Response(' '.repeat(cap + 10), { headers });
++  await assert.rejects(checkRelease('1.2.0', async () => body()), { code: 'ARYEL_RELEASE_METADATA' });
++  await assert.rejects(checkRelease('1.2.0', async () => body({ 'content-length': String(cap + 10) })), { code: 'ARYEL_RELEASE_METADATA' });
++  const marker = '<!-- aryel-distribution-v1: ' + 'b'.repeat(40) + ' ' + data.length + ' ' + release.assets[0].digest + ' -->';
++  const newer = { ...release, assets: [], body: 'Sürüm notu\n' + marker };
++  assert.equal((await checkRelease('1.2.0', async () => Response.json(newer))).version, '1.3.0');
++  await assert.rejects(checkRelease('1.2.0', async () => Response.json({ ...newer, body: marker + '\n' + marker })), { code: 'ARYEL_RELEASE_UNVERIFIED' });
++});
++
++test('installer preflight and truncated or oversized traffic leave the staging directory empty', async () => {
++  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aryel-update-bounds-'));
++  const installer = latestInstaller(release, '1.2.0');
++  try {
++    let netCalls = 0;
++    await assert.rejects(stageInstaller({ ...installer, name: '../other.exe' }, root, async () => {
++      netCalls++;
++      return new Response(data);
++    }), { code: 'ARYEL_RELEASE_UNVERIFIED' });
++    assert.equal(netCalls, 0);
++    await assert.rejects(stageInstaller(installer, root, async () => new Response(data.subarray(1))), /digest/);
++    await assert.rejects(stageInstaller(installer, root, async () => new Response(Buffer.concat([data, Buffer.from([0])]))), /size/);
++    await assert.rejects(stageInstaller(installer, root, async () => new Response(data, { status: 206 })), /download failed/);
++    assert.deepEqual(await fs.readdir(root), []);
++  } finally { await fs.rm(root, { recursive: true, force: true }); }
++});
++
++test('installer staging reports progress and cancelling discards partial files', async () => {
++  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aryel-update-progress-'));
++  const installer = latestInstaller(release, '1.2.0');
++  const chunks = [data.subarray(0, 5), data.subarray(5)];
++  const request = async () => new Response(new ReadableStream({
++    start(controller) { for (const chunk of chunks) controller.enqueue(chunk); controller.close(); }
++  }));
++  try {
++    const hits = [];
++    const ready = await stageInstaller(installer, root, request, { onProgress: (count, total) => hits.push([count, total]) });
++    assert.deepEqual(hits, [[5, data.length], [data.length, data.length]]);
++    assert.deepEqual(await fs.readFile(ready.target), data);
++    await fs.rm(ready.dir, { recursive: true, force: true });
++
++    const cancel = new AbortController();
++    let networkSignal;
++    let sourceCancelled = false;
++    const hold = async (_url, { signal }) => {
++      networkSignal = signal;
++      return new Response(new ReadableStream({
++        start(controller) { controller.enqueue(chunks[0]); },
++        cancel() { sourceCancelled = true; }
++      }));
++    };
++    await assert.rejects(stageInstaller(installer, root, hold, {
++      signal: cancel.signal,
++      onProgress: () => cancel.abort()
++    }), { name: 'AbortError' });
++    assert.equal(networkSignal.aborted, true);
++    assert.equal(sourceCancelled, true);
++    assert.deepEqual(await fs.readdir(root), []);
++    await assert.rejects(stageInstaller(installer, root, async () => assert.fail('already cancelled'), {
++      signal: cancel.signal
++    }), { name: 'AbortError' });
++    assert.deepEqual(await fs.readdir(root), []);
++  } finally { await fs.rm(root, { recursive: true, force: true }); }
++});
