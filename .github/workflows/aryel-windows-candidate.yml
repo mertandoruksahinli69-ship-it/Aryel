@@ -38,7 +38,9 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm test
+          node -p 'require("electron")'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test --test-concurrency=1 test/*.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run dist:win-dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
