@@ -37,8 +37,8 @@ jobs:
         working-directory: Aryel-1.6.4
         run: |
           $patch = Join-Path $env:RUNNER_TEMP 'aryel-download-consent.patch'
-          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/4b355577920159dc85b1f9126dcccd02d48f1e2a/ci/windows-tests/windows-reliability.patch' -OutFile $patch
-          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLower() -ne 'd3ee04d54104f5c7fb9d1a1e575c94e549022d15c7bb1a0f50777580832c23f6') { throw 'Download permission patch SHA-256 mismatch' }
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/3eaf9fb307f1fcf6b36da91a1263a964bad1a29f/ci/windows-tests/windows-update-progress.patch' -OutFile $patch
+          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLower() -ne '519d3e7535aa1a9ecc307148c5c8ac4508095898a04cb91e9600b2ef82ff4d86') { throw 'Download permission patch SHA-256 mismatch' }
           git apply --check $patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git apply $patch
@@ -63,6 +63,18 @@ jobs:
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/1a3a2e10fa5acb5ff267c16449cbecf5ade0aaf5/ci/windows-tests/download-consent.desktop.cjs' -OutFile $fixture
           if ((Get-FileHash $fixture -Algorithm SHA256).Hash.ToLower() -ne '5588071b69808be3efe8e7b2877b91ed76cdca2e6a7063d82af19b52cb82fcc3') { throw 'Download interaction fixture SHA-256 mismatch' }
           node $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test Windows progress and cancel controls in Chromium
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe'
+          $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+          if (Test-Path $edge) { $env:CHROMIUM_PATH = $edge }
+          elseif (Test-Path $chrome) { $env:CHROMIUM_PATH = $chrome }
+          else { npx --no-install playwright-core install chromium --only-shell; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          $env:ARYEL_UPDATE_PROGRESS_ONLY = '1'
+          node test/renderer-smoke.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Inno Setup installer
         id: compile_installer
@@ -91,7 +103,7 @@ jobs:
           $exe = Get-Item 'release\Aryel-Setup-1.6.4-x64.exe'
           if ($exe.Length -lt 1MB) { throw 'Installer is not complete' }
           (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower() + '  ' + $exe.Name | Set-Content release\SHA256SUMS
-      - name: Verify upgrading from stable Windows 1.6.3 retains a bookmark
+      - name: Verify upgrading from stable Windows 1.6.3 retains a bookmark and settings
         shell: pwsh
         working-directory: Aryel-1.6.4
         run: |
@@ -102,14 +114,34 @@ jobs:
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/06e7d8c2d4815302be7817f0c9904f97b3868ed3/Aryel-Setup-1.6.3-x64.exe' -OutFile $previous
           if ((Get-FileHash $previous -Algorithm SHA256).Hash.ToLower() -ne 'd1eb0ede3507f720e26c05228131032a0b135e57f067719941da27f732d0634c') { throw 'Stable installer SHA-256 mismatch' }
           $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $directory + '"'))
+          function Start-Fixture([string]$browser, [string]$version) {
+            if ((Get-Item $browser).VersionInfo.ProductVersion -notlike "$version*") { throw "Expected installed version $version" }
+            $previousLocal = $env:LOCALAPPDATA
+            try {
+              $env:LOCALAPPDATA = $profile
+              $app = Start-Process -FilePath $browser -PassThru
+            } finally { $env:LOCALAPPDATA = $previousLocal }
+            try {
+              for ($i = 0; $i -lt 40; $i++) {
+                Start-Sleep -Milliseconds 750
+                $app.Refresh()
+                if ($app.HasExited -or $app.MainWindowHandle -ne [IntPtr]::Zero) { break }
+              }
+              if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) { throw "Aryel $version did not open" }
+              if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) { throw "Aryel $version did not close normally" }
+              Write-Host "PASS Aryel $version opened and closed using the disposable profile"
+            } finally { if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue } }
+          }
           $oldSetup = Start-Process -FilePath $previous -ArgumentList $arguments -Wait -PassThru
           if ($oldSetup.ExitCode -ne 0) { throw "Stable installer exited $($oldSetup.ExitCode)" }
           $browser = Join-Path $directory 'Aryel.exe'
-          node test/in-place-upgrade.desktop.cjs seed $browser $profile
+          node test/in-place-upgrade.desktop.cjs seed $profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Start-Fixture $browser '1.6.3'
           $newSetup = Start-Process -FilePath $new -ArgumentList $arguments -Wait -PassThru
           if ($newSetup.ExitCode -ne 0) { throw "New installer exited $($newSetup.ExitCode)" }
-          node test/in-place-upgrade.desktop.cjs verify $browser $profile
+          Start-Fixture $browser '1.6.4'
+          node test/in-place-upgrade.desktop.cjs verify $profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and verify the Windows executable
         shell: pwsh
