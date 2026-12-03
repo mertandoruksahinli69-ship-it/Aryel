@@ -19,8 +19,9 @@ jobs:
           curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.0.apk' -o /tmp/Aryel.apk
           echo "67100ece501a59efb9fdacc6731d531ad155aa116943f226bca8d4082aa24ea2  /tmp/Aryel.apk" | sha256sum -c
           curl --fail --location --retry 3 --max-time 30 'https://aryel-browser.vercel.app/android/channel.json' -o /tmp/aryel-channel.json
+          curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.1.apk' -o /tmp/Aryel-current.apk
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
-          python3 ci/android/verify_channel.py /tmp/aryel-channel.json /tmp/Aryel.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0"
+          python3 ci/android/verify_channel.py /tmp/aryel-channel.json /tmp/Aryel-current.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0"
       - name: Start Android 15 with hardware acceleration
         id: boot
         run: |
@@ -43,19 +44,29 @@ jobs:
           done
           test "$(adb -e shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell input keyevent 82
+          for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+            adb shell settings put global "$setting" 0
+          done
+      - name: Verify the Android package upgrade
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb install /tmp/Aryel.apk
+          adb install -r /tmp/Aryel-current.apk
+          adb shell dumpsys package app.aryel.browser | grep 'versionCode=2 '
+          adb shell dumpsys package app.aryel.browser | grep 'versionName=0.1.1'
       - name: Check the phone layout
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb shell wm size 1080x1920
           adb shell wm density 440
-          python3 -u ci/android/smoke.py /tmp/Aryel.apk --artifacts /tmp/aryel-phone --try-website
+          python3 -u ci/android/smoke_011.py /tmp/Aryel-current.apk --reset-data --artifacts /tmp/aryel-phone
       - name: Check the tablet layout
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb shell wm size 1280x800
           adb shell wm density 160
-          python3 -u ci/android/smoke.py /tmp/Aryel.apk --artifacts /tmp/aryel-tablet
+          python3 -u ci/android/smoke_011.py /tmp/Aryel-current.apk --reset-data --artifacts /tmp/aryel-tablet
       - name: Save phone and tablet evidence
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
