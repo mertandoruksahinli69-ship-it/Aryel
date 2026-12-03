@@ -1,0 +1,645 @@
+--- a/src/session.cjs
++++ b/src/session.cjs
+@@ -4,7 +4,7 @@
+ const fsp = require('node:fs/promises');
+ const path = require('node:path');
+ const { randomUUID } = require('node:crypto');
+-const { app, dialog, shell } = require('electron');
++const { app, dialog, nativeTheme, shell } = require('electron');
+ const {
+   MAX_DOWNLOADS, PERMISSIONS, RISKY_FILE, text, webUrl, downloadName, availableDownloadPath
+ } = require('./core.cjs');
+@@ -36,6 +36,7 @@
+     this.nativeExtensions = new AryelExtensions(owner);
+     this.downloads = new Map();
+     this.reservedPaths = new Set();
++    this.pendingDownload = null;
+     this.permissionDialogs = new Set();
+     this.onDownload = this.onDownload.bind(this);
+     session.on('will-download', this.onDownload);
+@@ -56,10 +57,17 @@
+       if (owner.state.settings.permissionMode === 'block') return false;
+       if (permission === 'fullscreen') return owner.isForeground(contents);
+       const kinds = permissionKinds(permission, details);
+-      return kinds.length > 0 && kinds.every(kind => this.permission(origin, kind) === 'allow');
++      const granted = kinds.length > 0 && kinds.every(kind => this.permission(origin, kind) === 'allow');
++      if (granted && kinds.some(kind => kind === 'camera' || kind === 'microphone')) owner.protectCapture?.(contents);
++      return granted;
+     });
+     session.setPermissionRequestHandler((contents, permission, callback, details) => {
+-      this.requestPermission(contents, permission, details).then(callback, () => callback(false));
++      this.requestPermission(contents, permission, details).then(granted => {
++        if (granted && permissionKinds(permission, details).some(kind => kind === 'camera' || kind === 'microphone')) {
++          owner.protectCapture?.(contents);
++        }
++        callback(granted);
++      }, () => callback(false));
+     });
+     this.setAdBlocking(owner.state.settings.adBlock);
+   }
+@@ -121,74 +129,183 @@
+   onDownload(event, item, contents) {
+     const { owner } = this;
+     const tab = owner.tabs.find(entry => entry.view?.webContents === contents);
+-    if (!tab || owner.win.isDestroyed()) {
++    if (!tab || owner.closed || owner.win.isDestroyed() || !owner.isForeground(contents) || this.pendingDownload) {
+       event.preventDefault();
+       return;
+     }
+ 
+     const name = downloadName(item.getFilename());
++    let staging;
++    try {
++      // Electron selects a target immediately after will-download. Hold the original
++      // DownloadItem (including authenticated, POST and blob downloads) instead of
++      // replaying it. Chromium may buffer initial bytes or allocate a private partial
++      // file; no destination file is created and transfer stays paused until approval.
++      staging = fs.mkdtempSync(path.join(app.getPath('temp'), 'aryel-download-'));
++      item.setSavePath(path.join(staging, 'payload'));
++      item.pause();
++    } catch {
++      event.preventDefault();
++      if (staging) { try { fs.rmSync(staging, { recursive: true, force: true }); } catch {} }
++      owner.notify('İndirme beklemeye alınamadı.');
++      return;
++    }
++
++    const gate = {
++      item, tab, contents, name, staging, page: contents.getURL(), url: webUrl(item.getURL())?.href || '', received: 0,
++      total: Math.max(0, item.getTotalBytes()), done: null, record: null, target: '', rejected: false, finishing: false
++    };
++    this.pendingDownload = gate;
++    const rejectForPage = () => this.rejectDownload(gate);
++    const navigation = event => {
++      if (event.isMainFrame && (!event.isSameDocument || event.url !== gate.page)) rejectForPage();
++    };
++    contents.on('did-start-navigation', navigation);
++    contents.once('destroyed', rejectForPage);
++    gate.releaseContents = () => {
++      contents.removeListener('did-start-navigation', navigation);
++      contents.removeListener('destroyed', rejectForPage);
++    };
++    item.on('updated', (_event, state) => {
++      if (!gate.record || owner.win.isDestroyed()) return;
++      const { record } = gate;
++      record.received = Math.max(0, item.getReceivedBytes());
++      record.total = Math.max(0, item.getTotalBytes());
++      record.status = state === 'interrupted' ? 'interrupted' : item.isPaused() ? 'paused' : 'progress';
++      owner.changed('downloads');
++    });
++    item.once('done', (_event, state) => {
++      gate.done = state;
++      gate.received = Math.max(0, item.getReceivedBytes());
++      gate.total = Math.max(0, item.getTotalBytes());
++      if (gate.record) void this.finishDownload(gate);
++      else if (state !== 'completed' || gate.rejected) this.rejectDownload(gate);
++    });
++    void this.confirmDownload(gate).catch(() => {
++      this.rejectDownload(gate);
++      if (!owner.win.isDestroyed()) owner.notify('İndirme hazırlanamadı.');
++    });
++  }
++
++  rejectDownload(gate) {
++    if (gate.rejected) return;
++    gate.rejected = true;
++    if (this.pendingDownload === gate) this.pendingDownload = null;
++    gate.releaseContents?.();
++    gate.prompt?.cancel();
++    try { if (gate.done === null) gate.item.cancel(); } catch { /* Item already gone. */ }
++    void this.discardStaged(gate);
++  }
++
++  discardStaged(gate) {
++    return fsp.rm(gate.staging, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 }).catch(() => {});
++  }
++
++  async confirmDownload(gate) {
++    const { owner } = this;
++    const { tab, contents, item, name } = gate;
++    const settings = owner.state.settings;
++    const host = owner.tabWindow(tab);
++    const originalSite = webUrl(gate.page)?.origin;
++    const fileSite = webUrl(gate.url)?.origin;
++    let source = originalSite || fileSite || 'Bu sekme';
++    if (originalSite && fileSite && originalSite !== fileSite) source += ' → ' + fileSite;
++    const valid = () => !gate.rejected && this.pendingDownload === gate && !owner.closed && !owner.win.isDestroyed()
++      && !host.isDestroyed() && owner.tabWindow(tab) === host && !contents.isDestroyed()
++      && owner.isForeground(contents) && contents.getURL() === gate.page;
++    if (!valid() || !host.isFocused()) return this.rejectDownload(gate);
++    gate.prompt = require('./download-prompt.cjs').openDownloadPrompt(host, owner.manager.chromeSession, {
++      name, source, size: gate.total > 0 ? new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 })
++        .format(gate.total < 1024 ? gate.total : gate.total < 1048576 ? gate.total / 1024 : gate.total / 1048576)
++        + (gate.total < 1024 ? ' B' : gate.total < 1048576 ? ' KB' : ' MB') : '',
++      light: settings.theme === 'light' || settings.theme === 'system' && !nativeTheme.shouldUseDarkColors,
++      motion: settings.motion
++    });
++    if (!await gate.prompt.result || !valid()) return this.rejectDownload(gate);
++
++    const directory = settings.downloadPath || app.getPath('downloads');
++    if (!path.isAbsolute(directory)) throw new Error('Invalid download folder');
++    let target;
++    if (settings.askDownload) {
++      const result = await dialog.showSaveDialog(host, {
++        title: 'Dosyayı kaydet', defaultPath: path.join(directory, name),
++        buttonLabel: 'Kaydet', properties: ['showOverwriteConfirmation', 'createDirectory']
++      });
++      if (result.canceled || !path.isAbsolute(result.filePath || '') || !valid()) return this.rejectDownload(gate);
++      target = result.filePath;
++      if (this.reservedPaths.has(this.pathKey(target))) throw new Error('Reserved download target');
++      gate.overwrite = true;
++    } else {
++      fs.mkdirSync(directory, { recursive: true });
++      target = availableDownloadPath(directory, name, value => (
++        this.reservedPaths.has(this.pathKey(value)) || fs.existsSync(value)
++      ));
++    }
++    if (!valid()) return this.rejectDownload(gate);
+     const record = {
+-      id: randomUUID(), name, path: '', url: webUrl(item.getURL())?.href || '',
+-      at: Date.now(), received: 0, total: Math.max(0, item.getTotalBytes()), status: 'progress'
+-    };
++      id: randomUUID(), name, path: '', url: gate.url,
++      at: Date.now(), received: gate.received, total: gate.total, status: 'progress'
++    };
++    this.reservedPaths.add(this.pathKey(target));
++    this.pendingDownload = null;
++    gate.releaseContents();
++    gate.target = target;
++    gate.record = record;
++    this.downloads.set(record.id, gate);
+     owner.state.downloads.unshift(record);
+     if (owner.state.downloads.length > MAX_DOWNLOADS) {
+       const older = owner.state.downloads.findLastIndex(entry => entry.status !== 'progress' && entry.status !== 'paused');
+       if (older !== -1) owner.state.downloads.splice(older, 1);
+     }
+-
+-    const directory = owner.state.settings.downloadPath || app.getPath('downloads');
+-    try {
+-      if (!path.isAbsolute(directory)) throw new Error('Invalid download folder');
+-      if (owner.state.settings.askDownload) {
+-        item.setSaveDialogOptions({
+-          title: 'Dosyayı kaydet', defaultPath: path.join(directory, name),
+-          buttonLabel: 'Kaydet', properties: ['showOverwriteConfirmation', 'createDirectory']
+-        });
+-      } else {
+-        fs.mkdirSync(directory, { recursive: true });
+-        record.path = availableDownloadPath(directory, name, value => (
+-          this.reservedPaths.has(this.pathKey(value)) || fs.existsSync(value)
+-        ));
+-        this.reservedPaths.add(this.pathKey(record.path));
+-        item.setSavePath(record.path);
+-      }
+-    } catch {
+-      if (record.path) this.reservedPaths.delete(this.pathKey(record.path));
+-      event.preventDefault();
+-      record.status = 'interrupted';
+-      owner.notify('İndirme klasörüne erişilemiyor.');
+-      owner.changed('downloads', true);
+-      return;
+-    }
+-
+-    this.downloads.set(record.id, { item, tab, record });
+     owner.changed('downloads', true);
+     owner.notify('İndirme yöneticisine eklendi.');
+-    item.on('updated', (_event, state) => {
+-      if (owner.win.isDestroyed()) return;
+-      record.received = Math.max(0, item.getReceivedBytes());
+-      record.total = Math.max(0, item.getTotalBytes());
+-      record.status = state === 'interrupted' ? 'interrupted' : item.isPaused() ? 'paused' : 'progress';
+-      owner.changed('downloads');
+-    });
+-    item.once('done', async (_event, state) => {
++    if (gate.done !== null) void this.finishDownload(gate);
++    else {
++      try { item.resume(); }
++      catch { gate.done = 'interrupted'; void this.finishDownload(gate); }
++    }
++  }
++
++  async finishDownload(gate) {
++    if (gate.finishing) return;
++    gate.finishing = true;
++    const { owner } = this;
++    const { record, target } = gate;
++    let state = gate.done;
++    record.received = gate.received;
++    record.total = gate.total;
++    try {
++      if (state === 'completed' && !owner.closed) {
++        const from = path.join(gate.staging, 'payload');
++        if (gate.overwrite) {
++          // Copy to a sibling staging area, then replace only the explicitly chosen
++          // file. Never follow an existing target symlink or truncate it in place.
++          const copyDir = await fsp.mkdtemp(path.join(path.dirname(target), '.aryel-save-'));
++          try {
++            await fsp.copyFile(from, path.join(copyDir, 'payload'), fs.constants.COPYFILE_EXCL);
++            await fsp.rename(path.join(copyDir, 'payload'), target);
++          } finally { await fsp.rm(copyDir, { force: true, recursive: true }).catch(() => {}); }
++        } else {
++          await fsp.copyFile(from, target, fs.constants.COPYFILE_EXCL);
++        }
++        record.path = target;
++        record.name = path.basename(target);
++        if (process.platform === 'win32') {
++          await fsp.writeFile(target + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n', { flag: 'wx' }).catch(() => {});
++        }
++      } else if (state === 'completed') state = 'cancelled';
++    } catch {
++      state = 'interrupted';
++    } finally {
++      await this.discardStaged(gate);
+       this.downloads.delete(record.id);
+-      if (record.path) this.reservedPaths.delete(this.pathKey(record.path));
+-      record.received = Math.max(0, item.getReceivedBytes());
+-      record.total = Math.max(0, item.getTotalBytes());
+-      record.path = state === 'completed' ? item.getSavePath() : '';
+-      record.name = record.path ? path.basename(record.path) : name;
+-      record.status = ['completed', 'cancelled'].includes(state) ? state : 'interrupted';
+-      if (record.path && process.platform === 'win32') {
+-        // Keep any existing Chromium mark. Where supported, mark otherwise unmarked Internet downloads.
+-        await fsp.writeFile(record.path + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n', { flag: 'wx' }).catch(() => {});
+-      }
+-      if (owner.win.isDestroyed()) return;
+-      owner.changed('downloads', true);
+-      if (state === 'completed') owner.notify(record.name + ' indirildi.');
+-      if (state === 'interrupted') owner.notify('İndirme tamamlanamadı.');
+-    });
++      this.reservedPaths.delete(this.pathKey(target));
++    }
++    record.status = ['completed', 'cancelled'].includes(state) ? state : 'interrupted';
++    if (owner.win.isDestroyed()) return;
++    owner.changed('downloads', true);
++    if (state === 'completed') owner.notify(record.name + ' indirildi.');
++    if (state === 'interrupted') owner.notify('İndirme tamamlanamadı.');
+   }
+ 
+   async downloadAction(id, action) {
+@@ -236,7 +353,10 @@
+     this.session.removeListener('will-download', this.onDownload);
+     if (!this.owner.isPrivate) this.session.cookies.removeListener('changed', this.onCookieChanged);
+     clearTimeout(this.cookieTimer);
+-    for (const { item } of this.downloads.values()) item.cancel();
++    if (this.pendingDownload) this.rejectDownload(this.pendingDownload);
++    for (const { item, done } of this.downloads.values()) {
++      try { if (done === null) item.cancel(); } catch { /* Item already gone. */ }
++    }
+     this.downloads.clear();
+     this.session.setPermissionRequestHandler(null);
+     this.session.setPermissionCheckHandler(null);
+--- a/src/site-navigation.cjs
++++ b/src/site-navigation.cjs
+@@ -12,7 +12,8 @@
+     clearTimeout(pending);
+     if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+     const link = event.composedPath().find(node => node instanceof HTMLAnchorElement);
+-    if (!link || link.hasAttribute('download')) return;
++    if (!link || link.hasAttribute('download') || link.hasAttribute('aria-expanded')
++        || ['true', 'menu', 'dialog'].includes(link.getAttribute('aria-haspopup'))) return;
+     const target = link.getAttribute('target') ?? document.querySelector('base[target]')?.target ?? '';
+     const destination = origin + '/';
+     const from = location.href;
+@@ -22,10 +23,11 @@
+ 
+     // Let the site complete its own client-side navigation first.
+     pending = setTimeout(() => {
+-      if (!event.defaultPrevented || location.href !== from || navigation.transition ||
++      if (!event.defaultPrevented || location.href !== from || window.navigation?.transition ||
+           document.visibilityState !== 'visible' || !document.hasFocus()) return;
+       const dialog = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')]
+-        .some(element => element.checkVisibility({ visibilityProperty: true }));
++          .some(element => typeof element.checkVisibility === 'function' ?
++          element.checkVisibility({ visibilityProperty: true }) : element.getClientRects().length > 0);
+       if (!dialog) location.assign(destination);
+     }, 1200);
+   }, true);
+--- /dev/null
++++ b/src/suggestions.cjs
+@@ -0,0 +1,38 @@
++'use strict';
++
++const { normalizeSearch } = require('./core.cjs');
++
++// Keep normalized views of existing records, not duplicate history records.
++// Weak keys let removed history and closed tabs go without explicit eviction.
++const normalized = new WeakMap();
++function fields(item) {
++  const { title, url } = item;
++  const entry = normalized.get(item);
++  if (entry?.title === title && entry?.url === url) return entry;
++  const result = { title, url, values: [normalizeSearch(title), normalizeSearch(url)] };
++  normalized.set(item, result);
++  return result;
++}
++
++async function findSuggestions(query, groups, { active = () => true, yieldCpu = () => new Promise(setImmediate) } = {}) {
++  const words = normalizeSearch(query).split(/\s+/u).filter(Boolean);
++  const used = new Set();
++  const results = [];
++  let scanned = 0;
++  for (const [kind, items] of groups) {
++    for (const item of items) {
++      if (++scanned % 256 === 0) {
++        await yieldCpu();
++        if (!active()) return [];
++      }
++      if (!item || typeof item !== 'object' || used.has(item.url)) continue;
++      if (words.length && !words.every(word => fields(item).values.some(value => value.includes(word)))) continue;
++      used.add(item.url);
++      results.push({ id: item.id, title: item.title, url: item.url, kind });
++      if (results.length >= 6) return active() ? results : [];
++    }
++  }
++  return active() ? results : [];
++}
++
++module.exports = { findSuggestions };
+--- a/src/surface.cjs
++++ b/src/surface.cjs
+@@ -1,9 +1,9 @@
+ 'use strict';
+ 
+-const { app, BrowserWindow, WebContentsView, Menu, clipboard, dialog, shell, nativeTheme } = require('electron');
++const { app, BrowserWindow, WebContentsView, Menu, clipboard, dialog, shell, nativeTheme, powerMonitor } = require('electron');
+ const { randomUUID } = require('node:crypto');
+ const { writeFile } = require('node:fs/promises');
+-const { release: osRelease } = require('node:os');
++const { release: osRelease, availableParallelism } = require('node:os');
+ const { join } = require('node:path');
+ const {
+   HOME, MAX_TABS, MAX_HISTORY, MAX_RECENT, text, webUrl, addressIntent, externalUrl, tabUrl, titleOf,
+@@ -15,6 +15,7 @@
+ const { extensionUrl } = require('./extensions.cjs');
+ const { fixLink } = require('./fixes.cjs');
+ const { CHATGPT, HOME_NAVIGATION } = require('./site-navigation.cjs');
++const { resolvePolicy, protection, selectDiscards, tabStatus, createSampler, createCoordinator } = require('./resource-engine.cjs');
+ 
+ const CHROME = 'aryel://chrome/index.html';
+ const WINDOW_BACKGROUND = '#11162A';
+@@ -29,6 +30,70 @@
+ const PASSWORD_PRELOAD = join(__dirname, 'page-password-preload.cjs');
+ const MAX_FAVICON_BYTES = 48 * 1024;
+ 
++// Only inspected when an already-idle, unprotected tab is due for discard. Neither
++// form values nor page text leave the isolated world. Cross-origin frame access
++// is not attempted, and their presence prevents automatic discard conservatively.
++const RESOURCE_WORLD = 1304;
++const DISCARD_CHECK = `(() => {
++  if (window.frames.length || document.querySelector('textarea, [contenteditable]:not([contenteditable="false"])')) return null;
++  const controls = document.querySelectorAll('input:not([type="hidden"])');
++  if (controls.length > 80) return null;
++  for (const input of controls) {
++    if (input.type === 'password' || input.type === 'file') return null;
++    if ((input.type === 'checkbox' || input.type === 'radio') ? input.checked !== input.defaultChecked :
++      input.value !== input.defaultValue) return null;
++  }
++  for (const select of document.querySelectorAll('select')) {
++    if (select.options.length > 80 || Array.from(select.options).some(option => option.selected !== option.defaultSelected)) return null;
++  }
++  return { x: window.scrollX, y: window.scrollY };
++})()`;
++const sampleResources = createSampler({ read() {
++  const memory = process.getSystemMemoryInfo();
++  let onBattery = null;
++  try { onBattery = powerMonitor.isOnBatteryPower(); } catch {}
++  return { cores: availableParallelism(), metrics: app.getAppMetrics(), totalMemoryBytes: memory.total * 1024,
++    freeMemoryBytes: (process.platform === 'linux' && memory.available >= 0 ? memory.available : memory.free) * 1024,
++    onBattery };
++} });
++
++function processShares(surfaces) {
++  const counts = new Map();
++  const ids = new Map();
++  for (const surface of surfaces) {
++    if (surface.closed) continue;
++    for (const tab of surface.tabs) {
++      const pid = tabContents(tab)?.getOSProcessId();
++      if (!(pid > 0)) continue;
++      counts.set(pid, (counts.get(pid) || 0) + 1);
++      ids.set(tab, pid);
++    }
++  }
++  return { counts, ids };
++}
++let windowRotation = 0;
++const resourceCoordinator = createCoordinator({ async run(surfaces) {
++  const sample = sampleResources();
++  const all = new Set();
++  for (const surface of surfaces) {
++    for (const item of surface.manager.windows.values()) all.add(item);
++    all.add(surface);
++  }
++  const shares = processShares(all);
++  let quota = 3;
++  const offset = windowRotation++ % surfaces.length;
++  for (let position = 0; position < surfaces.length && quota > 0; position++) {
++    const surface = surfaces[(position + offset) % surfaces.length];
++    const policy = resolvePolicy(surface.state.settings, sample);
++    if (!policy.enabled || surface.closed || surface.closing) continue;
++    for (const entry of selectDiscards(surface.resourceFacts(sample, shares), policy, sample.sampledAt)) {
++      if (quota-- <= 0) break;
++      await surface.discardForResources(entry.tab);
++    }
++  }
++} });
++
++
+ function faviconMime(bytes) {
+   if (bytes.length < 12 || bytes.length > MAX_FAVICON_BYTES) return null;
+   if (bytes.readUInt32BE(0) === 0x89504e47 && bytes.readUInt32BE(4) === 0x0d0a1a0a) {
+@@ -58,7 +123,7 @@
+ function makeTab(url, options = {}) {
+   return {
+     id: randomUUID(), url, title: text(options.title) || titleOf(url), favicon: '', pinned: Boolean(options.pinned),
+-    view: null, pending: '', loading: false, error: null, suspended: false, activeAt: Date.now(),
++    view: null, pending: '', loading: false, error: null, suspended: false, restoring: false, activeAt: Date.now(),
+     interacted: false, gestureAt: 0, lastHistory: '', faviconJob: null, shellDialog: false, popup: !!options.popup,
+     extensionId: options.extensionId || '', returnTo: options.extensionId || options.popup ? options.after : null
+   };
+@@ -85,7 +150,6 @@
+     this.closing = false;
+     this.closed = false;
+     this.publishing = null;
+-    this.memoryTimer = null;
+     this.layout = null;
+     this.find = null;
+     this.browserFullscreen = false;
+@@ -184,7 +248,7 @@
+       clearTimeout(this.fullscreenTimer);
+       this.closed = true;
+       clearTimeout(this.publishing);
+-      clearInterval(this.memoryTimer);
++      resourceCoordinator.set(this, false);
+       this.site.cleanup();
+       this.extensions?.dispose();
+       for (const tab of this.tabs) this.destroyView(tab, false);
+@@ -615,6 +679,7 @@
+ 
+   openView(tab) {
+     if (!tab || tab.view || tab.url === HOME || tab.error) return;
++    tab.restoring = tab.suspended;
+     tab.suspended = false;
+     const view = this.createView(tab);
+     this.load(tab, tab.url, view);
+@@ -642,6 +707,7 @@
+     const view = tab.view;
+     if (!view) return;
+     tab.view = null;
++    tab.restoring = false;
+     if (contents && this.fullscreenPage === contents) this.exitPageFullscreen();
+     tab.faviconJob?.abort();
+     tab.faviconJob = null;
+@@ -841,7 +907,9 @@
+     contents.on('did-stop-loading', () => {
+       if (!stillHere()) return;
+       tab.loading = false;
++      tab.restoring = false;
+       tab.pending = '';
++      this.restoreResourceScroll(tab, contents);
+       this.positionView();
+       this.changed();
+     });
+@@ -877,6 +945,10 @@
+     });
+     contents.on('unresponsive', () => {
+       if (stillHere() && tab === this.active) this.notify('Sayfa yanıt vermiyor. Yeniden yüklemeyi deneyebilirsin.');
++    });
++    // Latch per document: pause of one element must not expose other still-playing or muted media.
++    contents.on('media-started-playing', () => {
++      if (stillHere()) tab.resourceMedia = true;
+     });
+     contents.on('audio-state-changed', () => this.changed());
+     contents.on('found-in-page', (_event, result) => {
+@@ -913,6 +985,11 @@
+       tab.returnTo = null;
+     }
+     if (!sameDocument) {
++      tab.resourceForm = false;
++      tab.resourceMedia = false;
++      tab.resourceCapture = false;
++      tab.resourceDeferredUntil = 0;
++      if (tab.resourceScroll?.url !== valid) tab.resourceScroll = null;
+       const sameOrigin = webUrl(valid)?.origin === webUrl(tab.url)?.origin;
+       if (!sameOrigin) tab.favicon = '';
+       const contentsTitle = text(tabContents(tab)?.getTitle());
+@@ -1016,25 +1093,90 @@
+   }
+ 
+   updateMemoryTimer() {
+-    clearInterval(this.memoryTimer);
+-    this.memoryTimer = null;
+-    if (this.state.settings.memorySaver) {
+-      this.memoryTimer = setInterval(() => {
+-        const now = Date.now();
+-        const pageProcesses = new Set(this.tabs.filter(tab => tab.view?.getVisible()).map(tab => tabContents(tab)?.getOSProcessId()));
+-        const heavy = new Set(app.getAppMetrics().filter(metric => metric.memory.workingSetSize > 600 * 1024).map(metric => metric.pid));
+-        for (const tab of this.tabs) {
+-          const contents = tabContents(tab);
+-          if (tab === this.active || tab.detached || this.split?.slots.includes(tab) || !contents || tab.interacted || tab.pinned || tab.popup || tab.loading ||
+-              contents.isCurrentlyAudible() ||
+-              [...this.site.downloads.values()].some(download => download.tab === tab)) continue;
+-          const pid = contents.getOSProcessId();
+-          const minutes = heavy.has(pid) && !pageProcesses.has(pid) ? 6 : 15;
+-          if (tab.activeAt <= now - minutes * 60000) this.unload(tab);
+-        }
+-      }, 60000);
+-      this.memoryTimer.unref();
+-    }
++    resourceCoordinator.set(this, !this.closed && !this.isPrivate && resolvePolicy(this.state.settings).enabled);
++  }
++
++  protectCapture(contents) {
++    const tab = this.tabs.find(entry => tabContents(entry) === contents);
++    if (tab) tab.resourceCapture = true;
++  }
++
++  resourceFacts(sample, shares) {
++    const activeDownloads = new Set();
++    for (const item of this.site?.downloads.values() || []) activeDownloads.add(item.tab);
++    if (this.site?.pendingDownload) activeDownloads.add(this.site.pendingDownload.tab);
++    const allowedCapture = new Set((this.state.permissions || []).filter(rule => rule.decision === 'allow' &&
++      (rule.kind === 'camera' || rule.kind === 'microphone')).map(rule => rule.origin));
++    const now = Date.now();
++    return this.tabs.map(tab => {
++      const contents = tabContents(tab);
++      const pid = shares.ids.get(tab) || 0;
++      const stable = !tab.error && !tab.loading && !tab.pending;
++      return { tab, pid, activeAt: Math.max(tab.activeAt, tab.resourceDeferredUntil || 0),
++        idleMs: now - tab.activeAt, live: Boolean(contents) && stable, active: this.active === tab,
++        visible: tab.view?.getVisible() || this.split?.slots.includes(tab), pinned: tab.pinned, detached: Boolean(tab.detached),
++        popup: tab.popup, extension: Boolean(tab.extensionId), loading: tab.loading || Boolean(tab.pending),
++        restoring: tab.restoring, suspended: tab.suspended, restorable: Boolean(webUrl(tab.url)), crashed: tab.error?.code === 'ERR_RENDERER_CLOSED',
++        media: tab.resourceMedia || contents?.isCurrentlyAudible(),
++        capture: tab.resourceCapture || contents?.isBeingCaptured() || allowedCapture.has(webUrl(tab.url)?.origin),
++        download: activeDownloads.has(tab), interacted: tab.interacted, form: tab.resourceForm,
++        shared: (shares.counts.get(pid) || 0) > 1, workingSetBytes: sample.byPid.get(pid)?.workingSetBytes };
++    });
++  }
++
++  resourceSnapshot() {
++    const sample = sampleResources();
++    const policy = resolvePolicy(this.state.settings, sample);
++    const facts = this.resourceFacts(sample, processShares(new Set([...this.manager.windows.values(), this])));
++    return {
++      selectedMode: policy.selectedMode, mode: policy.mode, enabled: policy.enabled && !this.isPrivate,
++      pressure: policy.pressure, onBattery: sample.onBattery, sampledAt: sample.sampledAt,
++      totalMemoryBytes: sample.totalMemoryBytes, freeMemoryBytes: sample.freeMemoryBytes,
++      aryelMemoryBytes: sample.aryelMemoryBytes, cpuPercent: sample.cpuPercent,
++      tabCount: facts.length, suspendedCount: facts.filter(fact => fact.suspended).length,
++      downloadCount: this.site?.downloads.size || 0, processes: sample.processes,
++      tabs: facts.map(fact => ({ id: fact.tab.id, title: fact.tab.title, pid: fact.pid || null,
++        status: tabStatus(fact), reason: protection(fact), sharedProcess: fact.shared }))
++    };
++  }
++
++  async discardForResources(tab) {
++    const contents = tabContents(tab);
++    const url = contents?.getURL();
++    if (!contents || !webUrl(url)) return;
++    const time = tab.activeAt;
++    let timer;
++    let scroll;
++    try {
++      scroll = await Promise.race([
++        contents.executeJavaScriptInIsolatedWorld(RESOURCE_WORLD, [{ code: DISCARD_CHECK }]),
++        new Promise(resolve => { timer = setTimeout(() => resolve(undefined), 850); timer.unref(); })
++      ]);
++    } catch {} finally { clearTimeout(timer); }
++    if (this.closed || this.closing || tabContents(tab) !== contents || contents.getURL() !== url ||
++        tab.activeAt !== time || !resolvePolicy(this.state.settings).enabled) return;
++    if (scroll === null) { tab.resourceForm = true; return; }
++    if (!scroll || !Number.isFinite(scroll.x) || !Number.isFinite(scroll.y) ||
++        Math.abs(scroll.x) > 100000000 || Math.abs(scroll.y) > 100000000) {
++      tab.resourceDeferredUntil = Date.now() + 10 * 60000;
++      return;
++    }
++    const sample = sampleResources();
++    const shares = processShares(new Set([...this.manager.windows.values(), this]));
++    const facts = this.resourceFacts(sample, shares).find(entry => entry.tab === tab);
++    if (!facts?.live || protection(facts)) return;
++    tab.resourceScroll = { url, x: scroll.x, y: scroll.y };
++    this.unload(tab);
++  }
++
++  restoreResourceScroll(tab, contents) {
++    const scroll = tab.resourceScroll;
++    if (!scroll || contents.getURL() !== scroll.url || tab.url !== scroll.url) return;
++    tab.resourceScroll = null;
++    if (!scroll.x && !scroll.y) return;
++    void contents.executeJavaScriptInIsolatedWorld(RESOURCE_WORLD, [{
++      code: 'window.scrollTo({left:' + scroll.x + ',top:' + scroll.y + ',behavior:"instant"})'
++    }]).catch(() => {});
+   }
+ 
+   unload(tab) {
+--- a/src/ui/chrome.css
++++ b/src/ui/chrome.css
+@@ -349,6 +349,8 @@
+ #panel-body { flex: 1; padding: 15px; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+ #panel-body.change { animation: slide-down 175ms var(--ease) both; }
+ .panel-controls { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 8px; }
++.update-progress { width: 100%; block-size: 6px; margin: 0 0 10px; accent-color: var(--accent); }
++.update-progress[hidden] { display: none; }
+ .panel-controls:last-child { margin-bottom: 0; }
+ .panel-controls > :is(input, select) { flex: 1; }
+ .panel-search { width: 100%; margin-bottom: 8px; }
