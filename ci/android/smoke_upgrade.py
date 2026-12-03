@@ -24,9 +24,9 @@ class UpgradeSmoke(Smoke):
                 self.require(nodes, label)
 
     def island_tap(self, label, *, address=False):
-        bubble = self.require(self.wait_for(self.args.expand), self.args.expand)
-        started = time.monotonic()
-        opened = self.hierarchy(tap=bubble)
+        collapsed = self.wait_for(self.args.expand)
+        bubble = self.require(collapsed, self.args.expand)
+        started, opened = self.capture_expanded_island(collapsed, MORE)
         target = self.find(opened, label)
         if target is None and address:
             target = next((node for node in opened if node.get("content-desc", "").startswith("Adres: ")), None)

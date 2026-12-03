@@ -28,15 +28,34 @@ class Smoke:
         return subprocess.check_output(self.prefix + list(cmd), stderr=subprocess.STDOUT, timeout=timeout)
 
     def hierarchy(self, tap=None):
-        before_dump = "" if tap is None else "input tap %d %d; " % self.location(tap)
-        raw = self.adb(
-            "shell",
-            before_dump + "uiautomator dump --compressed /sdcard/aryel-smoke.xml >/dev/null && cat /sdcard/aryel-smoke.xml",
-            timeout=15,
-        )
-        (self.artifacts / "last-hierarchy.xml").write_bytes(raw)
-        xml = raw[raw.index(b"<?xml"):]
-        return list(ET.fromstring(xml).iter("node"))
+        before_dump = "" if tap is None else "input tap %d %d; sleep 0.35; " % self.location(tap)
+        for _ in range(3 if tap is None else 1):
+            raw = self.adb(
+                "shell",
+                before_dump + "rm -f /sdcard/aryel-smoke.xml; "
+                "uiautomator dump --compressed /sdcard/aryel-smoke.xml >/dev/null; "
+                "if test -s /sdcard/aryel-smoke.xml; then cat /sdcard/aryel-smoke.xml; fi",
+                timeout=15,
+            )
+            start = raw.find(b"<?xml")
+            if start >= 0:
+                xml = raw[start:]
+                (self.artifacts / "last-hierarchy.xml").write_bytes(xml)
+                return list(ET.fromstring(xml).iter("node"))
+            (self.artifacts / "hierarchy-error.txt").write_bytes(raw)
+        if tap is None:
+            raise AssertionError(f"Emulator did not return a UI hierarchy: {raw.decode(errors='replace').strip()}")
+        return []
+
+    def capture_expanded_island(self, collapsed, label):
+        for _ in range(3):
+            start = time.monotonic()
+            opened = self.hierarchy(tap=self.require(collapsed, self.args.expand))
+            if self.find(opened, label) is not None:
+                return start, opened
+            time.sleep(max(0, 3.35 - (time.monotonic() - start)))
+            collapsed = self.hierarchy()
+        raise AssertionError(f"Opening the Island did not expose {label!r}; found {self.labels(opened)!r}")
 
     @staticmethod
     def find(nodes, label):
@@ -141,8 +160,7 @@ class Smoke:
         initial = self.test_home_shortcuts(initial)
         site = self.navigate(initial)
 
-        start = time.monotonic()
-        opened = self.hierarchy(tap=self.require(site, self.args.expand))
+        start, opened = self.capture_expanded_island(site, self.args.control[0][0])
         for label, _, _ in self.args.control:
             self.require(opened, label)
         self.screenshot("site-expanded")
