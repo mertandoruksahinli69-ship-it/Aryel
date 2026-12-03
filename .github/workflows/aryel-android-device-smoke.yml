@@ -26,13 +26,22 @@ jobs:
         run: |
           sudo chmod 0666 /dev/kvm
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/aryel-android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           case "$(uname -m)" in x86_64) ;; *) exit 2;; esac
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager 'platform-tools' 'emulator' 'system-images;android-35;google_apis;x86_64'
-          echo no | avdmanager create avd --force -n aryel35 -k 'system-images;android-35;google_apis;x86_64'
+          printf 'no\n' | avdmanager create avd --force -n aryel35 -p "$ANDROID_AVD_HOME/aryel35.avd" -k 'system-images;android-35;google_apis;x86_64'
+          emulator -list-avds | grep -Fx aryel35
           nohup emulator -avd aryel35 -no-window -noaudio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel on >/tmp/aryel-emulator.log 2>&1 &
-          timeout 300 adb wait-for-device
-          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == "1" ]]; do sleep 3; done'
+          emulator_pid=$!
+          for attempt in {1..100}; do
+            kill -0 "$emulator_pid" || { cat /tmp/aryel-emulator.log; exit 1; }
+            if [[ "$(adb -e shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 3
+          done
+          test "$(adb -e shell getprop sys.boot_completed | tr -d '\r')" = 1
           adb shell input keyevent 82
       - name: Check the phone layout
         run: |
