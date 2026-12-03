@@ -2,7 +2,7 @@ name: Aryel Android device smoke
 on:
   push:
     branches: ["ci/aryel-android-0.1.0"]
-    paths: [".github/workflows/aryel-android-device-smoke.yml", "ci/android/smoke.py"]
+    paths: [".github/workflows/aryel-android-device-smoke.yml", "ci/android/**"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +18,11 @@ jobs:
         run: |
           curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.0.apk' -o /tmp/Aryel.apk
           echo "67100ece501a59efb9fdacc6731d531ad155aa116943f226bca8d4082aa24ea2  /tmp/Aryel.apk" | sha256sum -c
+          curl --fail --location --retry 3 --max-time 30 'https://aryel-browser.vercel.app/android/channel.json' -o /tmp/aryel-channel.json
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
+          python3 ci/android/verify_channel.py /tmp/aryel-channel.json /tmp/Aryel.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0"
       - name: Start Android 15 with hardware acceleration
+        id: boot
         run: |
           sudo chmod 0666 /dev/kvm
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
@@ -30,15 +34,27 @@ jobs:
           timeout 300 adb wait-for-device
           timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == "1" ]]; do sleep 3; done'
           adb shell input keyevent 82
-      - name: Check installation and navigation at phone and tablet sizes
+      - name: Check the phone layout
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb shell wm size 1080x1920
           adb shell wm density 440
           python3 -u ci/android/smoke.py /tmp/Aryel.apk --artifacts /tmp/aryel-phone --try-website
+      - name: Check the tablet layout
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb shell wm size 1280x800
           adb shell wm density 160
           python3 -u ci/android/smoke.py /tmp/Aryel.apk --artifacts /tmp/aryel-tablet
+      - name: Save phone and tablet evidence
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: aryel-android-layouts
+          path: |
+            /tmp/aryel-phone
+            /tmp/aryel-tablet
       - name: Emulator diagnostics on failure
         if: failure()
         run: tail -100 /tmp/aryel-emulator.log || true
