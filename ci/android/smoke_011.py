@@ -95,6 +95,9 @@ class Smoke:
     def navigate(self, initial):
         self.tap_node(self.require(initial, "Ara veya adres gir"))
         self.adb("shell", f"input text {shlex.quote(self.args.url)}")
+        ime = self.adb("shell", "dumpsys", "input_method").decode(errors="replace")
+        if re.search(r"\b(?:mInputShown|mIsInputViewShown)=true\b", ime):
+            self.adb("shell", "input", "keyevent", "KEYCODE_BACK")
         typing = self.hierarchy()
         self.tap_node(self.require(typing, "Adresi aç veya ara"))
         deadline = time.monotonic() + 30
