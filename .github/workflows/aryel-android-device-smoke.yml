@@ -53,17 +53,19 @@ jobs:
           for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$setting" 0
           done
-      - name: Verify the Android package upgrade
+      - name: Verify a signed Android upgrade with existing browser data
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb install /tmp/Aryel.apk
-          adb install -r /tmp/Aryel-current.apk
+          adb shell wm size 1280x800
+          adb shell wm density 160
+          python3 -u ci/android/smoke_upgrade.py /tmp/Aryel.apk /tmp/Aryel-current.apk --artifacts /tmp/aryel-upgrade
           code="$(jq -r .versionCode /tmp/aryel-channel.json)"
           version="$(jq -r .versionName /tmp/aryel-channel.json)"
           test "$code" -gt 1
           adb shell dumpsys package app.aryel.browser | grep -F "versionCode=$code "
           adb shell dumpsys package app.aryel.browser | grep -F "versionName=$version"
       - name: Check the phone layout
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb shell wm size 1080x1920
@@ -76,7 +78,7 @@ jobs:
           adb shell wm size 1280x800
           adb shell wm density 160
           python3 -u ci/android/smoke_011.py /tmp/Aryel-current.apk --reset-data --artifacts /tmp/aryel-tablet
-      - name: Save phone and tablet evidence
+      - name: Save the upgrade, phone, and tablet evidence
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -84,6 +86,7 @@ jobs:
           path: |
             /tmp/aryel-phone
             /tmp/aryel-tablet
+            /tmp/aryel-upgrade
       - name: Emulator diagnostics on failure
         if: failure()
         run: tail -100 /tmp/aryel-emulator.log || true
