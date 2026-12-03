@@ -1,0 +1,728 @@
+--- a/src/ui/chrome.js
++++ b/src/ui/chrome.js
+@@ -333,7 +333,7 @@
+   const ids = items.map(tab => tab.id);
+   const live = new Set(ids);
+   const reordered = ids.length !== orderedTabs.length || ids.some((id, index) => id !== orderedTabs[index])
+-    || items.some(tab => tabs.get(tab.id)?.element.classList.contains('pinned') !== tab.pinned);
++    || items.some(tab => tabs.get(tab.id)?.pinned !== Boolean(tab.pinned));
+   const animate = reordered && !reducedMotion();
+   const before = animate ? new Map([...tabs].map(([id, tab]) => [id, tab.element.getBoundingClientRect()])) : null;
+   const viewport = animate ? els.tabs.getBoundingClientRect() : null;
+@@ -354,18 +354,30 @@
+   for (const [index, item] of items.entries()) {
+     const tab = tabs.get(item.id) || newTabNode(item);
+     tabs.set(item.id, tab);
+-    const anchor = els.tabs.children[index] || null;
+-    if (anchor !== tab.element) els.tabs.insertBefore(tab.element, anchor);
+-    tab.element.classList.toggle('pinned', item.pinned);
+-    tab.element.setAttribute('aria-current', String(item.active));
+-    tab.go.setAttribute('aria-selected', String(item.active));
+-    tab.go.tabIndex = item.active ? 0 : -1;
+-    tab.go.title = item.title;
+-    tab.go.setAttribute('aria-label', item.title);
+-    tab.title.textContent = item.title;
+-    tab.close.tabIndex = item.active ? 0 : -1;
+-    tab.close.setAttribute('aria-label', item.title + ' sekmesini kapat');
+-    if (typeof item.favicon === 'string') {
++    if (reordered) {
++      const anchor = els.tabs.children[index] || null;
++      if (anchor !== tab.element) els.tabs.insertBefore(tab.element, anchor);
++    }
++    if (tab.pinned !== Boolean(item.pinned)) {
++      tab.pinned = Boolean(item.pinned);
++      tab.element.classList.toggle('pinned', tab.pinned);
++    }
++    if (tab.active !== Boolean(item.active)) {
++      tab.active = Boolean(item.active);
++      tab.element.setAttribute('aria-current', String(tab.active));
++      tab.go.setAttribute('aria-selected', String(tab.active));
++      tab.go.tabIndex = tab.active ? 0 : -1;
++      tab.close.tabIndex = tab.active ? 0 : -1;
++    }
++    if (tab.label !== item.title) {
++      tab.label = item.title;
++      tab.go.title = item.title;
++      tab.go.setAttribute('aria-label', item.title);
++      tab.title.textContent = item.title;
++      tab.close.setAttribute('aria-label', item.title + ' sekmesini kapat');
++    }
++    if (typeof item.favicon === 'string' && tab.rawFavicon !== item.favicon) {
++      tab.rawFavicon = item.favicon;
+       tab.favicon = /^data:image\/(?:png|x-icon|jpeg|webp);base64,[a-z0-9+/=]+$/i.test(item.favicon) ? item.favicon : '';
+     }
+     const favicon = tab.favicon;
+@@ -1486,6 +1498,109 @@
+   return card(null, null, outer);
+ }
+ 
++const resourceModes = [
++  ['balanced', 'Dengeli'], ['performance', 'Performans'],
++  ['memory-saver', 'Bellek tasarrufu'], ['battery-saver', 'Pil tasarrufu'],
++  ['low-end', 'Düşük donanım']
++];
++
++function resourceEngineControls() {
++  const choices = state.settings.resourceMode ? resourceModes : [['', 'Mevcut tercihi koru'], ...resourceModes];
++  const control = selectField(choices, state.settings.resourceMode || '', 'Kaynak yönetimi modu');
++  control.dataset.focusKey = 'setting-resourceMode';
++  control.addEventListener('change', async () => {
++    if (!control.value) return;
++    const value = control.value;
++    if (!(await runBusy(control, 'settings.update', { key: 'resourceMode', value }))) {
++      control.value = state?.settings.resourceMode || '';
++      showToast('Kaynak yönetimi modu değiştirilemedi.');
++    }
++  });
++  const legacy = !state.settings.resourceMode
++    ? 'Mevcut bellek tasarrufu tercihi: ' + (state.settings.memorySaver ? 'açık.' : 'kapalı.')
++    : 'Seçim yeniden başlatmadan uygulanır.';
++  return card('Akıllı kaynak yönetimi', legacy, control);
++}
++
++function resourceMetricsCard() {
++  const status = node('p', '', 'Yalnızca ölçüm istediğinde yenilenir.');
++  status.setAttribute('role', 'status');
++  const detail = node('div', 'list');
++  const measure = button('Kaynakları ölç', 'reload', async () => {
++    status.textContent = 'Ölçülüyor…';
++    const data = await runBusy(measure, 'settings.resource-metrics');
++    if (!detail.isConnected) return;
++    if (!data || typeof data !== 'object') {
++      status.textContent = 'Ölçüm alınamadı.';
++      return;
++    }
++    status.textContent = data.cpuPercent == null
++      ? 'İşlemci oranı için bir kez daha ölç. Bellek toplamları yaklaşık değerlerdir.'
++      : 'Anlık ölçüm. Aynı işlemi paylaşan sekmelerin CPU ve belleği ayrı ayrı ölçülemez.';
++    const children = resourceMetricEntries(data).map(([label, value]) => node('p', '', label + ': ' + value));
++    if (Array.isArray(data.processes) && data.processes.length) {
++      children.push(resourceDisclosure('İşlemler', data.processes, entry => {
++        const facts = ['PID ' + entry.pid];
++        if (Number.isFinite(entry.workingSetBytes)) facts.push(fileSize(entry.workingSetBytes) + ' çalışma belleği');
++        if (Number.isFinite(entry.cpuPercent)) facts.push(cpuPercentage(entry.cpuPercent) + ' CPU');
++        return listRow(entry.name || entry.type || 'Aryel işlemi', facts.join(' · '), 'sliders');
++      }));
++    }
++    if (Array.isArray(data.tabs) && data.tabs.length) {
++      children.push(resourceDisclosure('Sekmeler', data.tabs, entry => {
++        const facts = [resourceTabStates[entry.status] || 'Sekme'];
++        if (Number.isSafeInteger(entry.pid)) facts.push('PID ' + entry.pid);
++        if (entry.sharedProcess) facts.push('Paylaşılan işlem');
++        const ours = state?.tabs.some(tab => tab.id === entry.id);
++        return listRow(entry.title || 'Yeni sekme', facts.join(' · '), 'globe',
++          ours ? () => command('tab.select', { id: entry.id }) : null);
++      }));
++    }
++    detail.replaceChildren(...children);
++  }, 'soft-button');
++  return card('Kaynak kullanımı', null, status, detail, measure);
++}
++
++const resourceTabStates = Object.freeze({
++  active: 'Etkin', background: 'Arka plan', idle: 'Boşta', suspended: 'Askıda',
++  discarded: 'Bellekten çıkarıldı', restoring: 'Geri yükleniyor', protected: 'Korunuyor',
++  loading: 'Yükleniyor', crashed: 'Çöktü'
++});
++
++function resourceDisclosure(title, items, render) {
++  const section = node('details');
++  section.append(node('summary', '', title + ' (' + items.length + ')'));
++  section.addEventListener('toggle', () => {
++    if (!section.open || section.children.length > 1) return;
++    const list = node('div', 'list');
++    list.append(...items.slice(0, 40).map(render));
++    if (items.length > 40) list.append(node('p', '', 'İlk 40 kayıt gösteriliyor.'));
++    section.append(list);
++  });
++  return section;
++}
++
++function cpuPercentage(value) {
++  return '%' + value.toLocaleString('tr-TR', { maximumFractionDigits: 1 });
++}
++
++function resourceMetricEntries(data) {
++  const entries = [];
++  function add(label, value, format = value => String(value)) {
++    if (Number.isFinite(value) && value >= 0) entries.push([label, format(value)]);
++  }
++  const mode = resourceModes.find(([value]) => value === data.mode)?.[1];
++  if (mode) entries.push(['Uygulanan mod', mode]);
++  add('Sistem belleği', data.totalMemoryBytes, fileSize);
++  add('Kullanılabilir bellek', data.freeMemoryBytes, fileSize);
++  add('Aryel belleği', data.aryelMemoryBytes, fileSize);
++  add('Aryel işlemci kullanımı', data.cpuPercent, cpuPercentage);
++  add('Açık sekmeler', data.tabCount);
++  add('Askıdaki sekmeler', data.suspendedCount);
++  add('Etkin indirmeler', data.downloadCount);
++  return entries;
++}
++
+ function renderSettings(page) {
+   setPanelSubtitle(settingsPages[page]);
+   const content = [];
+@@ -1592,7 +1707,8 @@
+     }
+   }
+   if (page === 'performance') {
+-    content.push(toggleSetting('memorySaver', 'Bellek tasarrufu',
++    if (state.windows) content.push(resourceEngineControls(), resourceMetricsCard());
++    else content.push(toggleSetting('memorySaver', 'Bellek tasarrufu',
+       'Arka planda bekleyen, etkileşim görmemiş sekmeleri 15 dakika sonra askıya alır. Yüksek bellek kullanan işlemlerde süre 6 dakikaya iner.'));
+     const gpu = panel.list;
+     if (gpu) content.push(card('Grafik hızlandırma',
+@@ -1609,6 +1725,16 @@
+     content.push(card('Tarayıcı motoru', 'Chromium ' + state.versions.chromium + '   ·   Electron ' + state.versions.electron));
+     const updateActions = node('div', 'panel-controls');
+     const status = node('p', 'field-label', 'GitHub · Kararlı kanal');
++    const meter = node('progress', 'update-progress');
++    meter.max = 100;
++    meter.setAttribute('aria-label', 'Güncelleme indirme ilerlemesi');
++    meter.hidden = true;
++    let watching = false;
++    let requestingInstall = false;
++    const cancel = button('İptal et', 'close', async event => {
++      event.currentTarget.disabled = true;
++      await command('update.cancel');
++    });
+     const check = button('Güncellemeleri denetle', 'reload', async () => {
+       check.disabled = true;
+       status.textContent = 'Sürüm denetleniyor…';
+@@ -1623,20 +1749,60 @@
+         updateActions.replaceChildren(button('İndir ve kur', 'download', async event => {
+           const control = event.currentTarget;
+           control.disabled = true;
+-          status.textContent = 'Kurulum dosyası hazırlanıyor…';
+-          if (!(await command('update.install'))) {
++          requestingInstall = true;
++          status.textContent = 'Kurulum için onay bekleniyor…';
++          watch();
++          const launched = await command('update.install');
++          requestingInstall = false;
++          if (!launched && status.isConnected) {
++            meter.hidden = true;
+             status.textContent = 'Aryel ' + result.version + ' hazır.';
+             control.disabled = false;
++            updateActions.replaceChildren(control);
+           }
+         }, 'primary-button'));
+       } else {
+-        status.textContent = result?.status === 'current' ? 'Aryel güncel.' : 'Güncelleme kanalı şu anda denetlenemedi.';
++        status.textContent = result?.status === 'current' ? 'Aryel güncel.'
++          : result?.status === 'unverified' ? 'Yeni sürüm listeleniyor, ancak Windows yükleyicisi doğrulanamadı.'
++          : 'Güncelleme kanalı şu anda denetlenemedi.';
+         check.disabled = false;
+       }
+     });
++    const watch = async () => {
++      if (watching || !status.isConnected || !state.windows || state.private) return;
++      watching = true;
++      let seen = false;
++      try {
++        while (status.isConnected) {
++          const progress = await command('update.progress');
++          if (!status.isConnected) return;
++          if (progress) {
++            seen = true;
++            const percent = progress.total ? Math.min(100, Math.floor(progress.received * 100 / progress.total)) : 0;
++            meter.hidden = false;
++            meter.value = percent;
++            status.textContent = progress.phase === 'installing' ? 'Kurulum açılıyor…'
++              : progress.phase === 'cancelling' ? 'İndirme iptal ediliyor…'
++              : percent === 100 ? 'Kurulum dosyası doğrulanıyor…' : 'Aryel ' + progress.version + ' indiriliyor: %' + percent;
++            if (!updateActions.contains(cancel)) updateActions.replaceChildren(cancel);
++            cancel.disabled = progress.phase !== 'downloading';
++          } else if (!requestingInstall) {
++            if (seen) {
++              meter.hidden = true;
++              status.textContent = 'GitHub · Kararlı kanal';
++              check.disabled = false;
++              updateActions.replaceChildren(check);
++            }
++            return;
++          }
++          await new Promise(resolve => setTimeout(resolve, 300));
++        }
++      } finally { watching = false; }
++    };
+     check.disabled = state.private;
+     updateActions.append(check);
+-    content.push(card('Güncellemeler', null, status, updateActions));
++    content.push(card('Güncellemeler', null, status, meter, updateActions));
++    queueMicrotask(watch);
+     content.push(card('Klavye kısayolları', null, button('Kısayolları göster', 'keyboard', () => openPanel('shortcuts'))));
+   }
+   els.panelBody.replaceChildren(...content);
+--- a/src/ui/dashboard.js
++++ b/src/ui/dashboard.js
+@@ -18,6 +18,7 @@
+ let dashboardWallpaperKey = '';
+ let naturePhotoIndex = 0;
+ let dashboardWake;
++let dashboardToolsVisible = false;
+ let dashboardMinute = -1;
+ let welcomeStep = 0;
+ let welcomeRendered = -1;
+@@ -90,6 +91,7 @@
+     const added = await runBusy(event.currentTarget.querySelector('button'), 'home.task', { action: 'add', label });
+     if (added && input.value.trim() === label) input.value = '';
+   });
++  document.addEventListener('visibilitychange', refreshDashboardWake);
+   $('#timer-run').addEventListener('click', () => {
+     tickDashboard();
+     if (dashboardTimer.end) dashboardTimer.end = 0;
+@@ -97,7 +99,7 @@
+       if (!dashboardTimer.remaining) dashboardTimer.remaining = dashboardTimer.duration;
+       dashboardTimer.end = Date.now() + dashboardTimer.remaining * 1000;
+     }
+-    tickDashboard();
++    refreshDashboardWake();
+   });
+   $('#timer-reset').addEventListener('click', () => resetDashboardTimer(dashboardTimer.duration));
+   $('#timer-up').addEventListener('click', () => adjustDashboardTimer(60));
+@@ -112,11 +114,22 @@
+ 
+ function resetDashboardTimer(seconds) {
+   Object.assign(dashboardTimer, { duration: seconds, remaining: seconds, end: 0 });
+-  tickDashboard();
++  refreshDashboardWake();
+ }
+ 
+ function adjustDashboardTimer(delta) {
+   resetDashboardTimer(Math.min(3600, Math.max(60, dashboardTimer.duration + delta)));
++}
++
++function refreshDashboardWake() {
++  clearTimeout(dashboardWake);
++  dashboardWake = undefined;
++  if (!dashboardToolsVisible || document.hidden) return;
++  tickDashboard();
++  // A paused dashboard has only minute-resolution clocks. A running focus timer
++  // uses absolute time, so hidden/minimized windows can catch up when shown.
++  const delay = dashboardTimer.end ? 500 : 60000 - (Date.now() % 60000) + 10;
++  dashboardWake = setTimeout(refreshDashboardWake, delay);
+ }
+ 
+ function tickDashboard() {
+@@ -295,12 +308,9 @@
+   $('#dashboard-tools').hidden = !next.settings.toolsVisible;
+   $('#toggle-tools').setAttribute('aria-expanded', String(next.settings.toolsVisible));
+   $('#toggle-tools').textContent = next.settings.toolsVisible ? 'Gizle' : 'Göster';
+-  if (enabled && !dashboardWake) {
+-    tickDashboard();
+-    dashboardWake = setInterval(tickDashboard, 500);
+-  } else if (!enabled && dashboardWake) {
+-    clearInterval(dashboardWake);
+-    dashboardWake = undefined;
++  if (dashboardToolsVisible !== enabled) {
++    dashboardToolsVisible = enabled;
++    refreshDashboardWake();
+   }
+ 
+   const key = home && next.profile.id + '/' + home.key;
+--- /dev/null
++++ b/src/ui/download-prompt.css
+@@ -0,0 +1,11 @@
++*{box-sizing:border-box}
++:root{color-scheme:dark;--pane:rgb(20 20 20 / .93);--ink:#f5f5f5;--muted:#b9b9b9;--line:rgb(255 255 255 / .16);--plate:rgb(255 255 255 / .055);--action:#f1f1f1;--on-action:#202020}
++:root[data-theme=light]{color-scheme:light;--pane:rgb(246 246 246 / .95);--ink:#202020;--muted:#4d4d4d;--line:rgb(0 0 0 / .17);--plate:rgb(0 0 0 / .05);--action:#202020;--on-action:#fff}
++body{margin:0;padding:3px;background:transparent;font:13px/1.35 "Segoe UI",system-ui,sans-serif;color:var(--ink)}
++main{min-height:225px;padding:16px 19px 14px;max-height:calc(100vh - 6px);overflow:auto;border:1px solid var(--line);border-radius:17px;background:var(--pane);backdrop-filter:blur(20px)}
++.mast{display:flex;gap:11px;align-items:center}.mark{background:var(--plate);border:1px solid var(--line);border-radius:10px;display:grid;place-items:center;width:38px;height:38px;flex:none}.mark svg{width:22px;height:22px}
++.eyebrow{font-size:9px;letter-spacing:.065em;font-weight:650;color:var(--muted)}h1{margin:2px 0 0;font-size:19px;line-height:1.25}p{margin:10px 0 8px;color:var(--muted)}
++.file{padding:7px 10px;border-radius:8px;background:var(--plate);border:1px solid var(--line);display:grid;gap:2px}.file>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.file span{color:var(--muted);font-size:11px}
++footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}button{font:inherit;font-weight:600;border:1px solid var(--line);border-radius:7px;padding:6px 16px;min-height:33px;background:var(--plate);color:var(--ink)}#allow{background:var(--action);color:var(--on-action);border-color:transparent}button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}button:hover{filter:brightness(1.12)}
++@media (prefers-reduced-motion:no-preference){main{animation:show .17s ease-out both}@keyframes show{from{opacity:.75;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}}
++:root[data-motion=reduced] main{animation:none}
+--- /dev/null
++++ b/src/ui/download-prompt.html
+@@ -0,0 +1,20 @@
++<!doctype html>
++<html lang="tr">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Dosya indirme izni — Aryel</title>
++<link rel="stylesheet" href="download-prompt.css">
++<script defer src="download-prompt.js"></script>
++</head>
++<body>
++<main role="dialog" aria-labelledby="title" aria-describedby="summary">
++  <div class="mast"><span class="mark" aria-hidden="true">
++    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
++  </span><div><div class="eyebrow">ARYEL · DOSYA İNDİRME</div><h1 id="title">Cihazına kaydedilsin mi?</h1></div></div>
++  <p id="summary">Bu site cihazına bir dosya indirmek istiyor.</p>
++  <div class="file"><strong id="filename" dir="auto"></strong><span id="source" dir="ltr"></span></div>
++  <footer><button type="button" id="deny">Vazgeç</button><button type="button" id="allow">İndir</button></footer>
++</main>
++</body>
++</html>
+--- /dev/null
++++ b/src/ui/download-prompt.js
+@@ -0,0 +1,20 @@
++'use strict';
++const byId = id => document.getElementById(id);
++const invoke = decision => {
++  byId('deny').disabled = true;
++  byId('allow').disabled = true;
++  window.downloadPrompt[decision]().catch(() => {});
++};
++byId('deny').addEventListener('click', () => invoke('deny'));
++byId('allow').addEventListener('click', () => invoke('allow'));
++window.downloadPrompt.details().then(async data => {
++  if (!data) return;
++  document.documentElement.dataset.theme = data.light ? 'light' : 'dark';
++  document.documentElement.dataset.motion = data.motion || 'system';
++  byId('filename').textContent = data.name;
++  byId('filename').title = data.name;
++  byId('source').textContent = data.source + (data.size ? ' · ' + data.size : '');
++  byId('source').title = data.source;
++  await window.downloadPrompt.ready();
++  byId('deny').focus();
++}).catch(() => {});
+--- a/src/updates.cjs
++++ b/src/updates.cjs
+@@ -13,49 +13,95 @@
+ const channel = 'https://api.github.com/repos/' + repository + '/releases/latest';
+ const downloadHosts = new Set(['github.com', 'raw.githubusercontent.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
+ const maxSize = 512 * 1024 * 1024;
++const maxReleaseMetadataBytes = 1024 * 1024;
+ const versionPattern = /^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})$/;
+ 
++function stableVersion(release) {
++  const version = typeof release?.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
++  return versionPattern.test(version) && release.draft === false && release.prerelease === false ? version : null;
++}
++
++function isNewer(version, current) {
++  if (typeof current !== 'string' || !versionPattern.test(current)) return false;
++  const installed = current.split('.').map(Number);
++  return version.split('.').map((part, index) => Number(part) - installed[index]).find(part => part !== 0) > 0;
++}
++
+ function latestInstaller(release, current) {
+-  const version = typeof release?.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
+-  if (!versionPattern.test(version) || !versionPattern.test(current) || release.draft || release.prerelease) return null;
+-  const installed = current.split('.').map(Number);
+-  const difference = version.split('.').map((part, index) => Number(part) - installed[index]).find(part => part !== 0);
+-  if (!(difference > 0)) return null;
++  const version = stableVersion(release);
++  if (!version || !isNewer(version, current)) return null;
+   const name = 'Aryel-Setup-' + version + '-x64.exe';
+   const url = 'https://github.com/' + repository + '/releases/download/' + release.tag_name + '/' + name;
+-  const asset = Array.isArray(release.assets) && release.assets.find(item => item.name === name &&
++  const asset = Array.isArray(release.assets) && release.assets.find(item => item?.name === name &&
+     item.browser_download_url === url && item.state === 'uploaded' && Number.isSafeInteger(item.size) &&
+     item.size > 0 && item.size <= maxSize && /^sha256:[a-f0-9]{64}$/.test(item.digest));
+   if (asset) return { version, name, url, size: asset.size, sha256: asset.digest.slice(7) };
+-  const distribution = typeof release.body === 'string' &&
+-    release.body.match(/^<!-- aryel-distribution-v1: ([a-f0-9]{40}) ([1-9]\d{0,8}) sha256:([a-f0-9]{64}) -->$/m);
+-  if (!distribution) return null;
+-  const [, commit, length, sha256] = distribution;
++  if (typeof release.body !== 'string') return null;
++  const distributions = [...release.body.matchAll(/^<!-- aryel-distribution-v1: ([a-f0-9]{40}) ([1-9]\d{0,8}) sha256:([a-f0-9]{64}) -->$/gm)];
++  if (distributions.length !== 1) return null;
++  const [, commit, length, sha256] = distributions[0];
+   const size = Number(length);
+   if (size > maxSize) return null;
+   const raw = 'https://raw.githubusercontent.com/' + repository + '/' + commit + '/' + name;
+   return { version, name, url: raw, size, sha256 };
+ }
+ 
++function channelError(code, message) {
++  const error = new Error(message);
++  error.code = code;
++  return error;
++}
++
++async function readRelease(response) {
++  const invalid = () => channelError('ARYEL_RELEASE_METADATA', 'Release metadata could not be read or verified');
++  const expectedBytes = Number(response.headers.get('content-length'));
++  if (!response.body || expectedBytes > maxReleaseMetadataBytes) {
++    await response.body?.cancel();
++    throw invalid();
++  }
++  const chunks = [];
++  let count = 0;
++  for await (const chunk of response.body) {
++    count += chunk.byteLength;
++    if (count > maxReleaseMetadataBytes) throw invalid();
++    chunks.push(Buffer.from(chunk));
++  }
++  try {
++    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
++  } catch {
++    throw invalid();
++  }
++}
++
+ async function checkRelease(current, request = fetch) {
++  if (typeof current !== 'string' || !versionPattern.test(current)) {
++    throw channelError('ARYEL_RELEASE_METADATA', 'Installed version is not a valid stable version');
++  }
+   const response = await request(channel, {
+     headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+     redirect: 'error', signal: AbortSignal.timeout(12000)
+   });
+-  if (response.status === 404) return null;
+-  if (!response.ok) throw new Error('Release check failed');
+-  return latestInstaller(await response.json(), current);
++  if (response.status !== 200) {
++    await response.body?.cancel();
++    throw channelError('ARYEL_RELEASE_UNAVAILABLE', 'Release channel is unavailable');
++  }
++  const release = await readRelease(response);
++  const version = stableVersion(release);
++  if (!version) throw channelError('ARYEL_RELEASE_METADATA', 'Stable release metadata is not valid');
++  if (!isNewer(version, current)) return null;
++  const verified = latestInstaller(release, current);
++  if (!verified) throw channelError('ARYEL_RELEASE_UNVERIFIED', 'New release has no verified Windows installer');
++  return verified;
+ }
+ 
+-async function getAsset(initial, request) {
++async function getAsset(initial, request, signal) {
+   let url = new URL(initial);
+-  const signal = AbortSignal.timeout(240000);
+   for (let attempt = 0; attempt < 5; attempt++) {
+     if (url.protocol !== 'https:' || url.port || url.username || url.password || !downloadHosts.has(url.hostname)) {
+       throw new Error('Invalid release download URL');
+     }
+     const response = await request(url, { redirect: 'manual', signal });
+-    if (response.ok && response.body) return response.body;
++    if (response.status === 200 && response.body) return response.body;
+     await response.body?.cancel();
+     const destination = response.headers.get('location');
+     if (![301, 302, 303, 307, 308].includes(response.status) || !destination) break;
+@@ -64,7 +110,16 @@
+   throw new Error('Release download failed');
+ }
+ 
+-async function stageInstaller(release, temp, request = fetch) {
++async function stageInstaller(release, temp, request = fetch, { signal, onProgress } = {}) {
++  if (typeof release?.version !== 'string' || !versionPattern.test(release.version) ||
++      release.name !== 'Aryel-Setup-' + release.version + '-x64.exe' ||
++      !Number.isSafeInteger(release.size) || release.size < 1 || release.size > maxSize ||
++      !/^[a-f0-9]{64}$/.test(release.sha256)) {
++    throw channelError('ARYEL_RELEASE_UNVERIFIED', 'Invalid update metadata');
++  }
++  const timeout = AbortSignal.timeout(240000);
++  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
++  combined.throwIfAborted();
+   const dir = await fs.mkdtemp(path.join(temp, 'aryel-update-'));
+   const target = path.join(dir, release.name);
+   const hash = createHash('sha256');
+@@ -74,12 +129,14 @@
+       received += bytes.length;
+       if (received > release.size) return callback(new Error('Invalid update size'));
+       hash.update(bytes);
++      onProgress?.(received, release.size);
+       callback(null, bytes);
+     }
+   });
+   try {
+-    const response = await getAsset(release.url, request);
+-    await pipeline(response, validate, createWriteStream(target, { flags: 'wx', mode: 0o600 }));
++    const response = await getAsset(release.url, request, combined);
++    await pipeline(response, validate, createWriteStream(target, { flags: 'wx', mode: 0o600 }), { signal: combined });
++    combined.throwIfAborted();
+     if (received !== release.size || hash.digest('hex') !== release.sha256) throw new Error('Invalid update digest');
+     return { target, dir };
+   } catch (error) {
+--- /dev/null
++++ b/test/adblock-performance.cjs
+@@ -0,0 +1,112 @@
++'use strict';
++
++// Controlled request-matcher fixture; not a full-browser or Windows benchmark.
++// Run: node test/adblock-performance.cjs from the source root.
++const assert = require('node:assert/strict');
++const { readFileSync } = require('node:fs');
++const { execFileSync } = require('node:child_process');
++const { join } = require('node:path');
++const { gunzipSync } = require('node:zlib');
++const { FiltersEngine, Request } = require('@ghostery/adblocker');
++const { AdBlocker, prepareAdBlocker } = require('../src/adblock.cjs');
++const { webUrl } = require('../src/core.cjs');
++
++const reference = FiltersEngine.deserialize(gunzipSync(readFileSync(
++  join(__dirname, '..', 'src', 'filters', 'easylist-easyprivacy.bin.gz')
++)));
++const baseline = details => {
++  if (details.resourceType === 'mainFrame' || !webUrl(details.url)) return false;
++  let sourceUrl = details.referrer;
++  const initiator = details.resourceType === 'subFrame' ? details.frame?.parent : details.frame;
++  sourceUrl = initiator?.url || details.webContents?.getURL() || sourceUrl;
++  return reference.match(Request.fromRawDetails({
++    url: details.url, sourceUrl, type: details.resourceType
++  })).match;
++};
++
++function sample(matcher, requests) {
++  let blocked = 0;
++  const before = performance.now();
++  for (const request of requests) blocked += Number(matcher(request));
++  return { ms: performance.now() - before, blocked };
++}
++
++function median(values) {
++  const sorted = [...values].sort((a,b) => a - b);
++  return sorted[Math.floor(sorted.length / 2)];
++}
++
++function scenario(name, requests) {
++  const blocker = new AdBlocker();
++  const candidate = matcher => blocker.blocks(matcher);
++  for (const request of requests) assert.equal(candidate(request), baseline(request));
++  const timings = { old: [], optimized: [] };
++  for (let n = 0; n < 11; n++) {
++    const order = n % 2 ? [['optimized',candidate], ['old',baseline]] : [['old',baseline], ['optimized',candidate]];
++    const results = order.map(([key, match]) => {
++      const result = sample(match, requests);
++      timings[key].push(result.ms);
++      return result;
++    });
++    assert.equal(results[0].blocked, results[1].blocked);
++  }
++  return { name, requests: requests.length, oldMedianMs: +median(timings.old).toFixed(2),
++    candidateMedianMs: +median(timings.optimized).toFixed(2), exactDecisionParity: true };
++}
++
++function startup(mode) {
++  const child = `
++    const { AdBlocker, prepareAdBlocker } = require('./src/adblock.cjs');
++    const assert = require('node:assert/strict');
++    const first = new AdBlocker();
++    let last = performance.now(), longest = 0;
++    const timer = setInterval(() => {
++      const now = performance.now();
++      longest = Math.max(longest, now - last);
++      last = now;
++    }, 1);
++    setTimeout(async () => {
++      const start = performance.now();
++      if (process.argv[1] === 'warm') assert.equal(await prepareAdBlocker(), true);
++      const ready = performance.now();
++      assert.equal(first.blocks({
++        url: 'https://www.youtube.com/pagead/adview?fixture=1',
++        resourceType: 'xhr', referrer: 'https://www.youtube.com/watch?v=fixture'
++      }), true);
++      const decided = performance.now();
++      setTimeout(() => {
++        clearInterval(timer);
++        console.log(JSON.stringify({
++          totalMs: decided - start, firstDecisionMs: decided - ready, longestTimerIntervalMs: longest
++        }));
++      }, 12);
++    }, 10);
++  `;
++  const invoke = () => JSON.parse(execFileSync(process.execPath, ['-e', child, mode], {
++    cwd: join(__dirname, '..'), encoding: 'utf-8', timeout: 5000
++  }));
++  const samples = Array.from({ length: 5 }, invoke);
++  return { mode, samples: samples.length, ...Object.fromEntries(Object.keys(samples[0]).map(key =>
++    [key, +median(samples.map(sample => sample[key])).toFixed(2)]
++  )) };
++}
++
++(async () => {
++  await prepareAdBlocker();
++  const frame = { url: 'https://www.youtube.com/watch?v=benchmark' };
++  const urls = [
++    'https://static.fixture.test/app.js', 'https://static.fixture.test/site.css',
++    'https://fonts.example.test/fixture.woff2', 'https://www.youtube.com/pagead/adview',
++    'https://googleads.g.doubleclick.net/pagead/ads', 'https://www.youtube.com/youtubei/v1/player'
++  ];
++  const types = ['script','stylesheet','font','image','script','xhr'];
++  const make = (n, query) => ({
++    resourceType: types[n % types.length], frame, url: urls[n % urls.length] + (query ? '?trial=' + n : '')
++  });
++  const runs = [
++    scenario('repeated static assets and uncached player', Array.from({ length: 30000 }, (_, n) => make(n, false))),
++    scenario('unique query-bearing requests, not cached', Array.from({ length: 30000 }, (_, n) => make(n, true)))
++  ];
++  const cold = process.argv.includes('--startup') ? ['sync', 'warm'].map(startup) : undefined;
++  console.log(JSON.stringify({ platform: process.platform, node: process.version, runs, cold }, null, 2));
++})().catch(error => { console.error(error); process.exitCode = 1; });
+--- a/test/adblock.test.cjs
++++ b/test/adblock.test.cjs
+@@ -97,3 +97,78 @@
+   session.setAdBlocking(false);
+   assert.equal(before, null);
+ });
++
++test('starting async filter preparation cannot let an early matched ad pass', async () => {
++  const { execFile } = require('node:child_process');
++  const { promisify } = require('node:util');
++  const script = `
++    const assert = require('node:assert/strict');
++    const { AdBlocker, prepareAdBlocker } = require('./src/adblock.cjs');
++    (async () => {
++      const ready = prepareAdBlocker();
++      assert.equal(prepareAdBlocker(), ready);
++      const blocker = new AdBlocker();
++      const ad = { url: 'https://www.youtube.com/pagead/adview?fixture=1',
++        resourceType: 'xhr', referrer: 'https://www.youtube.com/watch?v=fixture' };
++      assert.equal(blocker.blocks(ad), true);
++      assert.equal(await ready, true);
++      assert.equal(blocker.blocks(ad), true);
++    })().catch(error => { console.error(error); process.exitCode = 1; });
++  `;
++  await promisify(execFile)(process.execPath, ['-e', script], { cwd: require('node:path').join(__dirname, '..') });
++});
++
++test('bounded static asset decisions preserve Ghostery source, type and exact URL context', () => {
++  const { FiltersEngine, Request } = require('@ghostery/adblocker');
++  const { readFileSync } = require('node:fs');
++  const { join } = require('node:path');
++  const { gunzipSync } = require('node:zlib');
++  const { webUrl } = require('../src/core.cjs');
++  const reference = FiltersEngine.deserialize(gunzipSync(readFileSync(
++    join(__dirname, '..', 'src', 'filters', 'easylist-easyprivacy.bin.gz')
++  )));
++  const baseline = details => {
++    if (details.resourceType === 'mainFrame' || !webUrl(details.url)) return false;
++    let sourceUrl = details.referrer;
++    try {
++      const frame = details.resourceType === 'subFrame' ? details.frame?.parent : details.frame;
++      sourceUrl = frame?.url || details.webContents?.getURL() || sourceUrl;
++    } catch {}
++    return reference.match(Request.fromRawDetails({
++      url: details.url, sourceUrl, type: details.resourceType
++    })).match;
++  };
++  const blocker = new AdBlocker();
++  const parent = { url: 'https://www.youtube.com/' };
++  const frame = { url: 'https://www.youtube.com/watch?v=fixture', parent };
++  const urls = [
++    'https://static.fixture.test/asset.png',
++    'https://www.youtube.com/pagead/adview',
++    'https://googleads.g.doubleclick.net/pagead/ads',
++    'https://www.youtube.com/youtubei/v1/player',
++    'https://www.google-analytics.com/collect',
++    'https://www.google-analytics.com/collect?fixture=1',
++    'https://foo.bar.co.uk/normal.js'
++  ];
++  const contexts = [frame, { url: 'about:blank' }, null, { get url() { throw new Error('frame gone'); } }];
++  for (const context of contexts) {
++    for (const url of urls) {
++      for (const resourceType of ['image','script','media','ping','subFrame','mainFrame']) {
++        const details = { url, resourceType, frame: context, referrer: 'https://news.example.org/',
++          webContents: { getURL: () => 'https://one.example.com/' } };
++        assert.equal(blocker.blocks(details), baseline(details));
++        assert.equal(blocker.blocks(details), baseline(details));
++      }
++    }
++  }
++  const detail = { resourceType: 'image', frame, url: urls[0] };
++  blocker.blocks(detail);
++  const before = blocker.assetSource;
++  frame.url = 'https://different-source.test/';
++  assert.equal(blocker.blocks(detail), baseline(detail));
++  assert.notEqual(blocker.assetSource, before);
++  for (let n = 0; n < 80; n++) blocker.blocks({ ...detail, url: 'https://static.fixture.test/asset-' + n + '.png' });
++  assert.equal(blocker.assetDecisions.size, 64);
++  blocker.blocks({ ...detail, url: 'https://static.fixture.test/asset.png?sensitive=query' });
++  assert.ok([...blocker.assetDecisions.keys()].every(key => !key.includes('?')));
++});
