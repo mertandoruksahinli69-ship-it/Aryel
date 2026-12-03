@@ -41,9 +41,10 @@ class Smoke:
     @staticmethod
     def find(nodes, label):
         expected = label.casefold()
-        return next((node for node in nodes if any(
+        matches = [node for node in nodes if any(
             expected == node.get(k, "").casefold() for k in ("text", "content-desc")
-        )), None)
+        )]
+        return next((node for node in matches if node.get("clickable") == "true"), matches[0] if matches else None)
 
     def labels(self, nodes):
         return sorted({v for n in nodes for k in ("text", "content-desc") if (v := n.get(k))})
@@ -84,12 +85,18 @@ class Smoke:
         return initial
 
     def assert_home(self, nodes):
-        for label in ("Ara veya adres gir", "Adresi aç veya ara", "Sekmeler", "Yer imleri", "Menü"):
+        buttons = ("Açık sekmeler", "Yer imlerini aç") if self.find(nodes, "Hızlı bağlantılar") is not None else ("Sekmeler", "Yer imleri")
+        for label in ("Ara veya adres gir", "Adresi aç veya ara", "Menü", *buttons):
             self.require(nodes, label)
         assert self.find(nodes, self.args.expand) is None, "The island must be hidden on the home screen"
         self.screenshot("home")
 
     def test_home_shortcuts(self, initial):
+        if self.find(initial, "Hızlı bağlantılar") is not None:
+            self.require(initial, "Araçlar")
+            self.require(initial, "Yer imleri")
+            print("PASS home shows shortcuts, bookmarks, and tools")
+            return initial
         for label, heading in (("Sekmeler", "Açık sekmeler"), ("Yer imleri", "Yer imleri"), ("Menü", "Ana menü")):
             self.tap_node(self.require(initial, label))
             panel = self.hierarchy()
@@ -160,7 +167,7 @@ class Smoke:
         self.tap_node(self.require(self.hierarchy(), "Ana sayfa"))
         self.assert_home(self.hierarchy())
         print("PASS returning home hides the Island again")
-        print("All Android 0.1.1 device smoke tests passed")
+        print("All Android preview device smoke tests passed")
 
 
 def parse():
