@@ -9,7 +9,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 28
+    timeout-minutes: 34
     steps:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -32,17 +32,26 @@ jobs:
             Invoke-WebRequest -Uri "$fixtures/$name" -OutFile $dest
             if ((Get-FileHash $dest -Algorithm SHA256).Hash.ToLower() -ne $expected[$name]) { throw "Fixture SHA-256 mismatch: $name" }
           }
-      - name: Apply verified Aryel download permission changes
+      - name: Apply the pinned Windows performance source
         shell: pwsh
         working-directory: Aryel-1.6.4
         run: |
-          $patch = Join-Path $env:RUNNER_TEMP 'aryel-download-consent.patch'
-          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/3eaf9fb307f1fcf6b36da91a1263a964bad1a29f/ci/windows-tests/windows-update-progress.patch' -OutFile $patch
-          if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLower() -ne '519d3e7535aa1a9ecc307148c5c8ac4508095898a04cb91e9600b2ef82ff4d86') { throw 'Download permission patch SHA-256 mismatch' }
-          git apply --check $patch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git apply $patch
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patches = @(
+            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/8e27a8194cb8b57304e0f3750055272612c10623/ci/windows-tests/1.6.4-performance-1.patch', 'fdd966f25ecf112cdf88af3e9d9206085fa73affb9719138d892f61d485490c9'),
+            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/092accfcfda0aa3ba90ae9a273cf2e3578916bdd/ci/windows-tests/1.6.4-performance-2.patch', 'aa7f756444ab26ae59ed852c6b248345178ae263e7b2887f67306dbb13903b33'),
+            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/208d3375ce65c54724f973bade77449d8a1d0e30/ci/windows-tests/1.6.4-performance-3.patch', '6c17fa247b468ab2ee1420fefd345c500f713f9e34dd6f60aaef9c56688b4083'),
+            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/f0b3fc0a06ab726b9015ba3954a3be9f5dd379ca/ci/windows-tests/1.6.4-performance-4.patch', 'b425dc2e3f719c4b534703ccf33cdd984c26e295f97ce2139ef9de5dc31983da'),
+            @('https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/d2827d274e1e7508edf3acc4a43104734b7c9456/ci/windows-tests/1.6.4-performance-5.patch', '0a684106da6459ad70c0cac94fbee9ca5c1d30014c3f7f3ebef4fb2dd04c0ee6')
+          )
+          foreach ($tuple in $patches) {
+            $patch = Join-Path $env:RUNNER_TEMP 'aryel-ci-source.patch'
+            Invoke-WebRequest -Uri $tuple[0] -OutFile $patch
+            if ((Get-FileHash $patch -Algorithm SHA256).Hash.ToLower() -ne $tuple[1]) { throw 'Performance patch SHA-256 mismatch' }
+            git apply --check $patch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git apply $patch
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Install, test, and build
         shell: pwsh
         working-directory: Aryel-1.6.4
@@ -138,6 +147,8 @@ jobs:
           node test/in-place-upgrade.desktop.cjs seed $profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Start-Fixture $browser '1.6.3'
+          $baseline = Join-Path $env:RUNNER_TEMP 'Aryel Baseline 1.6.3'
+          Copy-Item -LiteralPath $directory -Destination $baseline -Recurse
           $newSetup = Start-Process -FilePath $new -ArgumentList $arguments -Wait -PassThru
           if ($newSetup.ExitCode -ne 0) { throw "New installer exited $($newSetup.ExitCode)" }
           Start-Fixture $browser '1.6.4'
@@ -166,6 +177,27 @@ jobs:
           } finally {
             if (-not $app.HasExited) { Stop-Process -Id $app.Id }
           }
+      - name: Measure 1.6.3 against 1.6.4 on the same Windows runner
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $baseline = Join-Path $env:RUNNER_TEMP 'Aryel Baseline 1.6.3\Aryel.exe'
+          $candidate = Join-Path $env:RUNNER_TEMP 'Aryel Upgrade Fixture\Aryel.exe'
+          node test/performance-windows.cjs --baseline $baseline --candidate $candidate --output release/BENCHMARK_RESULTS.json --samples 2 --idle-seconds 3 --tab-counts '1,5'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Assemble the reproducible source archive
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $src = Join-Path $env:RUNNER_TEMP 'published-source\Aryel-1.6.4'
+          New-Item -ItemType Directory -Force $src | Out-Null
+          foreach ($name in @('src','assets','test','scripts','installer','package.json','package-lock.json','README.md','RELEASE-1.6.4.md','PERFORMANCE_REPORT.md','OPTIMIZATION_ARCHITECTURE.md')) {
+            Copy-Item -LiteralPath $name -Destination $src -Recurse
+          }
+          Copy-Item release/BENCHMARK_RESULTS.json $src
+          Compress-Archive -LiteralPath $src -DestinationPath release/Aryel-1.6.4-Windows-kaynak.zip
+          $digest = (Get-FileHash release/Aryel-1.6.4-Windows-kaynak.zip -Algorithm SHA256).Hash.ToLower()
+          ($digest + '  Aryel-1.6.4-Windows-kaynak.zip') | Add-Content release/SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: ${{ !cancelled() && steps.compile_installer.outcome == 'success' }}
         with:
@@ -173,5 +205,7 @@ jobs:
           path: |
             Aryel-1.6.4/release/Aryel-Setup-1.6.4-x64.exe
             Aryel-1.6.4/release/SHA256SUMS
+            Aryel-1.6.4/release/Aryel-1.6.4-Windows-kaynak.zip
+            Aryel-1.6.4/release/BENCHMARK_RESULTS.json
           if-no-files-found: error
           retention-days: 7
