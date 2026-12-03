@@ -19,7 +19,9 @@ jobs:
           curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.0.apk' -o /tmp/Aryel.apk
           echo "67100ece501a59efb9fdacc6731d531ad155aa116943f226bca8d4082aa24ea2  /tmp/Aryel.apk" | sha256sum -c
           curl --fail --location --retry 3 --max-time 30 'https://aryel-browser.vercel.app/android/channel.json' -o /tmp/aryel-channel.json
-          curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.1.apk' -o /tmp/Aryel-current.apk
+          url="$(jq -r .url /tmp/aryel-channel.json)"
+          [[ "$url" =~ ^https://aryel-browser\.vercel\.app/android/Aryel-Android-[0-9]+\.[0-9]+\.[0-9]+\.apk$ ]]
+          curl --fail --retry 3 --max-time 50 "$url" -o /tmp/Aryel-current.apk
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;35.0.0'
           python3 ci/android/verify_channel.py /tmp/aryel-channel.json /tmp/Aryel-current.apk --build-tools "$ANDROID_HOME/build-tools/35.0.0"
       - name: Start Android 15 with hardware acceleration
@@ -56,8 +58,11 @@ jobs:
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
           adb install /tmp/Aryel.apk
           adb install -r /tmp/Aryel-current.apk
-          adb shell dumpsys package app.aryel.browser | grep 'versionCode=2 '
-          adb shell dumpsys package app.aryel.browser | grep 'versionName=0.1.1'
+          code="$(jq -r .versionCode /tmp/aryel-channel.json)"
+          version="$(jq -r .versionName /tmp/aryel-channel.json)"
+          test "$code" -gt 1
+          adb shell dumpsys package app.aryel.browser | grep -F "versionCode=$code "
+          adb shell dumpsys package app.aryel.browser | grep -F "versionName=$version"
       - name: Check the phone layout
         run: |
           export PATH="$ANDROID_HOME/platform-tools:$PATH"

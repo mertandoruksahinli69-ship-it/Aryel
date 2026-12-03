@@ -74,7 +74,14 @@ class Smoke:
         self.adb("shell", "am", "force-stop", self.args.package)
         result = self.adb("shell", "am", "start", "-W", "-n", self.args.activity).decode()
         assert "Status: ok" in result, result
-        return self.hierarchy()
+        initial = self.hierarchy()
+        if any("Aryel paketi indirip doğrular" in label for label in self.labels(initial)):
+            later = self.find(initial, "ŞIMDI DEĞIL")
+            if later is None:
+                later = self.require(initial, "Şimdi değil")
+            self.tap_node(later)
+            initial = self.hierarchy()
+        return initial
 
     def assert_home(self, nodes):
         for label in ("Ara veya adres gir", "Adresi aç veya ara", "Sekmeler", "Yer imleri", "Menü"):
