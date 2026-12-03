@@ -55,6 +55,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run dist:win-dir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test the permission prompt with real Windows downloads
+        shell: pwsh
+        working-directory: Aryel-1.6.4
+        run: |
+          $fixture = 'test/download-consent.desktop.cjs'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/mertandoruksahinli69-ship-it/Aryel/1a3a2e10fa5acb5ff267c16449cbecf5ade0aaf5/ci/windows-tests/download-consent.desktop.cjs' -OutFile $fixture
+          if ((Get-FileHash $fixture -Algorithm SHA256).Hash.ToLower() -ne '5588071b69808be3efe8e7b2877b91ed76cdca2e6a7063d82af19b52cb82fcc3') { throw 'Download interaction fixture SHA-256 mismatch' }
+          node $fixture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Compile Inno Setup installer
         id: compile_installer
         shell: pwsh
