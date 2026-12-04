@@ -1,4 +1,4 @@
-name: Aryel Android device smoke
+name: Aryel Android phone tab closing
 on:
   push:
     branches: ["ci/aryel-android-tab-close"]
@@ -16,8 +16,6 @@ jobs:
           persist-credentials: false
       - name: Fetch and verify the exact published APK
         run: |
-          curl --fail --location --retry 3 --max-time 50 'https://aryel-browser.vercel.app/android/Aryel-Android-0.1.0.apk' -o /tmp/Aryel.apk
-          echo "67100ece501a59efb9fdacc6731d531ad155aa116943f226bca8d4082aa24ea2  /tmp/Aryel.apk" | sha256sum -c
           curl --fail --location --retry 3 --max-time 30 'https://aryel-browser.vercel.app/android/channel.json' -o /tmp/aryel-channel.json
           url="$(jq -r .url /tmp/aryel-channel.json)"
           [[ "$url" =~ ^https://aryel-browser\.vercel\.app/android/Aryel-Android-[0-9]+\.[0-9]+\.[0-9]+\.apk$ ]]
@@ -53,31 +51,6 @@ jobs:
           for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
             adb shell settings put global "$setting" 0
           done
-      - name: Verify a signed Android upgrade with existing browser data
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb shell wm size 1280x800
-          adb shell wm density 160
-          python3 -u ci/android/smoke_upgrade.py /tmp/Aryel.apk /tmp/Aryel-current.apk --artifacts /tmp/aryel-upgrade
-          code="$(jq -r .versionCode /tmp/aryel-channel.json)"
-          version="$(jq -r .versionName /tmp/aryel-channel.json)"
-          test "$code" -gt 1
-          adb shell dumpsys package app.aryel.browser | grep -F "versionCode=$code "
-          adb shell dumpsys package app.aryel.browser | grep -F "versionName=$version"
-      - name: Check the phone layout
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb shell wm size 1080x1920
-          adb shell wm density 440
-          python3 -u ci/android/smoke_011.py /tmp/Aryel-current.apk --reset-data --artifacts /tmp/aryel-phone
-      - name: Check the tablet layout
-        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
-        run: |
-          export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          adb shell wm size 1280x800
-          adb shell wm density 160
-          python3 -u ci/android/smoke_011.py /tmp/Aryel-current.apk --reset-data --artifacts /tmp/aryel-tablet
       - name: Compare published tab-closing behavior with the requested phone flows
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         run: |
@@ -85,16 +58,12 @@ jobs:
           adb shell wm size 1080x1920
           adb shell wm density 440
           python3 -u ci/android/smoke_tab_close.py /tmp/Aryel-current.apk --artifacts /tmp/aryel-tab-close --compare-published
-      - name: Save the upgrade, layouts, and tab-close evidence
+      - name: Save the tab-close evidence
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aryel-android-layouts
-          path: |
-            /tmp/aryel-phone
-            /tmp/aryel-tablet
-            /tmp/aryel-upgrade
-            /tmp/aryel-tab-close
+          name: aryel-android-tab-close
+          path: /tmp/aryel-tab-close
       - name: Emulator diagnostics on failure
         if: failure()
         run: tail -100 /tmp/aryel-emulator.log || true

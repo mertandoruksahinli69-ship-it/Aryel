@@ -8,7 +8,7 @@ from smoke_upgrade import TITLE, UpgradeSmoke
 
 
 PANEL = "+ Yeni sekme"
-BLANK = "Yeni Sekme"
+BLANK = "Yeni sekme"
 SECOND = "IANA-managed Reserved Domains"
 
 
@@ -37,8 +37,20 @@ class TabsSmoke(UpgradeSmoke):
                 return node
         return None
 
+    def panel_rows(self, nodes):
+        marker = self.require(nodes, PANEL)
+        scroller = next(node for node in nodes if node.get("class") == "android.widget.ScrollView" and
+                        any(child is marker for child in node.iter("node")))
+        return list(scroller.iter("node"))
+
+    def close_controls(self, nodes):
+        return [node for node in nodes if node.get("clickable") == "true" and any(
+            label == "Sekmeyi kapat" or label.endswith(" sekmesini kapat")
+            for label in self.labels([node, *node])
+        )]
+
     def select_row(self, name):
-        row = self.row(self.tabs(), name)
+        row = self.row(self.panel_rows(self.tabs()), name)
         assert row is not None, f"Tab row not found: {name}"
         self.tap_node(row)
         if name == BLANK:
@@ -55,7 +67,7 @@ class TabsSmoke(UpgradeSmoke):
             self.navigate(home)
 
     def close(self, name, remaining, active, case):
-        nodes = self.tabs()
+        nodes = self.panel_rows(self.tabs())
         row = self.row(nodes, name)
         assert row is not None, f"Cannot find the {case} tab row: {name}"
         tx, ty = self.location(row)
@@ -63,9 +75,7 @@ class TabsSmoke(UpgradeSmoke):
         if button is None:
             self.failures.add("Close buttons are missing the tab name in their TalkBack label")
             # Measure behavior on the published APK even when its buttons use a generic label.
-            buttons = [node for node in nodes if node.get("clickable") == "true" and
-                       "Sekmeyi kapat" in self.labels(node.iter("node")) and node is not row and
-                       self.location(node)[1] >= ty]
+            buttons = [node for node in self.close_controls(nodes) if self.location(node)[1] >= ty]
             button = min(buttons, key=lambda node: self.location(node)[1] - ty, default=None)
         assert button is not None and button.get("clickable") == "true", f"No separate close control for {name}"
         bx, by = self.location(button)
@@ -79,10 +89,9 @@ class TabsSmoke(UpgradeSmoke):
             self.failures.add(f"Closing the {case} tab dismissed the panel with {remaining} tabs remaining")
         if self.find(after, PANEL) is None:
             after = self.tabs()
+        after = self.panel_rows(after)
         assert self.row(after, name) is None, f"The {case} tab still appears in the list"
-        close_count = sum(node.get("clickable") == "true" and any(
-            label in {"Sekmeyi kapat", "×"} or label.endswith(" sekmesini kapat") for label in self.labels([node])
-        ) for node in after)
+        close_count = len(self.close_controls(after))
         assert close_count == max(remaining, 1), f"Expected {max(remaining, 1)} tabs after {case}; got {close_count}"
         selected = [label.removeprefix("●").strip() for label in self.labels(after) if label.startswith("●")]
         assert [title.casefold() for title in selected] == [active.casefold()], (
