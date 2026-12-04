@@ -1,7 +1,7 @@
 name: Aryel Android device smoke
 on:
   push:
-    branches: ["ci/aryel-android-0.1.0"]
+    branches: ["ci/aryel-android-tab-close"]
     paths: [".github/workflows/aryel-android-device-smoke.yml", "ci/android/**"]
   workflow_dispatch:
 permissions:
@@ -78,7 +78,14 @@ jobs:
           adb shell wm size 1280x800
           adb shell wm density 160
           python3 -u ci/android/smoke_011.py /tmp/Aryel-current.apk --reset-data --artifacts /tmp/aryel-tablet
-      - name: Save the upgrade, phone, and tablet evidence
+      - name: Compare published tab-closing behavior with the requested phone flows
+        if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          adb shell wm size 1080x1920
+          adb shell wm density 440
+          python3 -u ci/android/smoke_tab_close.py /tmp/Aryel-current.apk --artifacts /tmp/aryel-tab-close --compare-published
+      - name: Save the upgrade, layouts, and tab-close evidence
         if: ${{ !cancelled() && steps.boot.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -87,6 +94,7 @@ jobs:
             /tmp/aryel-phone
             /tmp/aryel-tablet
             /tmp/aryel-upgrade
+            /tmp/aryel-tab-close
       - name: Emulator diagnostics on failure
         if: failure()
         run: tail -100 /tmp/aryel-emulator.log || true
