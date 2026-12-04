@@ -59,16 +59,19 @@ class TabsSmoke(UpgradeSmoke):
         row = self.row(nodes, name)
         assert row is not None, f"Cannot find the {case} tab row: {name}"
         tx, ty = self.location(row)
-        accessible = self.find(nodes, name + " sekmesini kapat")
-        button = accessible
+        button = self.find(nodes, name + " sekmesini kapat")
         if button is None:
             self.failures.add("Close buttons are missing the tab name in their TalkBack label")
             # Measure behavior on the published APK even when its buttons use a generic label.
             buttons = [node for node in nodes if node.get("clickable") == "true" and
-                       {"Sekmeyi kapat", "×"}.intersection(self.labels([node])) and self.location(node)[0] > tx]
-            button = min(buttons, key=lambda node: abs(self.location(node)[1] - ty), default=None)
-        assert button is not None and button.get("clickable") == "true" and self.location(button)[0] > tx, (
-            f"No independently clickable close button on the right of {name}")
+                       "Sekmeyi kapat" in self.labels(node.iter("node")) and node is not row and
+                       self.location(node)[1] >= ty]
+            button = min(buttons, key=lambda node: self.location(node)[1] - ty, default=None)
+        assert button is not None and button.get("clickable") == "true", f"No separate close control for {name}"
+        bx, by = self.location(button)
+        row_bottom = int(row.get("bounds").split(",")[-1].rstrip("]"))
+        if bx <= tx or by > row_bottom:
+            self.failures.add("Close controls are outside the corresponding tab row")
         self.tap_node(button)
         after = self.hierarchy()
         self.screenshot(case)
