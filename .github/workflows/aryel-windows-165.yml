@@ -70,6 +70,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:motion
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # FirstWindow may represent the initial, still-navigating document on Windows.
+          $file = 'test/tabs-zoom.desktop.cjs'
+          $fixtureText = [IO.File]::ReadAllText((Resolve-Path $file))
+          $before = '    const chrome = await browser.firstWindow();'
+          if (-not $fixtureText.Contains($before)) { throw 'Tab smoke fixture layout changed' }
+          $after = $before + "`n" + "    await chrome.waitForURL('aryel://chrome/index.html');" + "`n" + "    await chrome.locator('#tabs [role=tab]').first().waitFor();"
+          [IO.File]::WriteAllText((Resolve-Path $file), $fixtureText.Replace($before,$after), [Text.UTF8Encoding]::new($false))
           foreach ($test in 'download-consent.desktop.cjs','tabs-zoom.desktop.cjs','chatgpt-sidebar.desktop.cjs') {
             node "test/$test"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
