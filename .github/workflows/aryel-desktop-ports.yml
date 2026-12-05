@@ -1,0 +1,276 @@
+name: Aryel native desktop ports 1.6.4 through 1.6.6
+on:
+  push:
+    branches: ['ci/aryel-desktop-ports-164-166']
+    paths: ['.github/workflows/aryel-desktop-ports.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    name: Aryel ${{ matrix.version }} ${{ matrix.platform }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {version: '1.6.6', sha: '6f74e1355289f96c92a13d47a9650916e98c601845ed27ff6dae8b904979c2fd', runner: 'ubuntu-24.04', platform: 'linux', arch: 'x64'}
+          - {version: '1.6.6', sha: '6f74e1355289f96c92a13d47a9650916e98c601845ed27ff6dae8b904979c2fd', runner: 'ubuntu-24.04-arm', platform: 'linux', arch: 'arm64'}
+          - {version: '1.6.6', sha: '6f74e1355289f96c92a13d47a9650916e98c601845ed27ff6dae8b904979c2fd', runner: 'macos-15', platform: 'macOS', arch: 'arm64'}
+          - {version: '1.6.6', sha: '6f74e1355289f96c92a13d47a9650916e98c601845ed27ff6dae8b904979c2fd', runner: 'macos-15-intel', platform: 'macOS', arch: 'x64'}
+          - {version: '1.6.5', sha: '649d5af63e4f04f8effc45cc1adb15bd52980e554472970c7e3b72f0984d15bb', runner: 'ubuntu-24.04', platform: 'linux', arch: 'x64'}
+          - {version: '1.6.5', sha: '649d5af63e4f04f8effc45cc1adb15bd52980e554472970c7e3b72f0984d15bb', runner: 'ubuntu-24.04-arm', platform: 'linux', arch: 'arm64'}
+          - {version: '1.6.5', sha: '649d5af63e4f04f8effc45cc1adb15bd52980e554472970c7e3b72f0984d15bb', runner: 'macos-15', platform: 'macOS', arch: 'arm64'}
+          - {version: '1.6.5', sha: '649d5af63e4f04f8effc45cc1adb15bd52980e554472970c7e3b72f0984d15bb', runner: 'macos-15-intel', platform: 'macOS', arch: 'x64'}
+          - {version: '1.6.4', sha: '0e251230b647523bb8e1a3403a432947f08bb7b70a6bf4e388901cad683e3ced', runner: 'ubuntu-24.04', platform: 'linux', arch: 'x64'}
+          - {version: '1.6.4', sha: '0e251230b647523bb8e1a3403a432947f08bb7b70a6bf4e388901cad683e3ced', runner: 'ubuntu-24.04-arm', platform: 'linux', arch: 'arm64'}
+          - {version: '1.6.4', sha: '0e251230b647523bb8e1a3403a432947f08bb7b70a6bf4e388901cad683e3ced', runner: 'macos-15', platform: 'macOS', arch: 'arm64'}
+          - {version: '1.6.4', sha: '0e251230b647523bb8e1a3403a432947f08bb7b70a6bf4e388901cad683e3ced', runner: 'macos-15-intel', platform: 'macOS', arch: 'x64'}
+    env:
+      VER: ${{ matrix.version }}
+      SOURCE_SHA: ${{ matrix.sha }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCH: ${{ matrix.arch }}
+      GH_REPO: mertandoruksahinli69-ship-it/Aryel
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Fetch exact official Windows release source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "$GH_REPO" ]]
+          curl -fLsS --retry 2 --max-time 90 "https://github.com/$GH_REPO/releases/download/v$VER/Aryel-$VER-Windows-kaynak.zip" -o source.zip
+          printf '%s  source.zip\n' "$SOURCE_SHA" | shasum -a 256 -c -
+          mkdir -p srcdir out
+          unzip -q source.zip -d srcdir
+          test -e "srcdir/Aryel-$VER/package.json"
+          cd "srcdir/Aryel-$VER"
+          cat > "$RUNNER_TEMP/aryel-ports.cjs" <<'NODE'
+          'use strict';
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const version = process.argv[2];
+          assert.match(version, /^1\.6\.[456]$/);
+          function change(file, before, after) {
+            const original = fs.readFileSync(file,'utf8');
+            const source = original.replace(/\r\n/g, '\n');
+            assert.equal(source.split(before).length, 2, file + ': ' + before);
+            const out = source.replace(before, () => after);
+            fs.writeFileSync(file, original.includes('\r\n') ? out.replace(/\n/g,'\r\n') : out);
+          }
+          assert.equal(require(process.cwd()+'/package.json').version, version);
+          const upstreamPortCode = [
+          "const desktopChannel = 'https://api.github.com/repos/' + repository + '/releases?per_page=25';",
+          "const legacyDistribution = {",
+          "  version: '1.6.3',",
+          "  ref: '06e7d8c2d4815302be7817f0c9904f97b3868ed3',",
+          "  assets: {",
+          "    'macOS-arm64.tar.xz': '8f622ce1cc46c176de9359f2979b87cfb15c44496f3f4c2d3be1336150aef8a5',",
+          "    'linux-x64.deb': '1b9297b6abea509f1d11038cd8ce842e962509bc431886ae39822ea6b978afd1',",
+          "    'linux-arm64.deb': '129d1d3c742ec6833a854ee2e4ea22f455ff6a337fddb8a61fd9e922c004d4ec'",
+          "  }",
+          "};",
+          "function desktopTarget(platform, arch) {",
+          "  if (!['x64', 'arm64'].includes(arch)) return null;",
+          "  if (platform === 'linux') return 'linux-' + arch + '.deb';",
+          "  if (platform === 'darwin') return 'macOS-' + arch + '.tar.xz';",
+          "  return null;",
+          "}",
+          "async function checkDesktopRelease(current, platform, arch, request = fetch) {",
+          "  const target = desktopTarget(platform, arch);",
+          "  if (!target || !versionPattern.test(current)) throw channelError('ARYEL_RELEASE_METADATA', 'Unsupported desktop update target');",
+          "  const response = await request(desktopChannel, {",
+          "    headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },",
+          "    redirect: 'error', signal: AbortSignal.timeout(12000)",
+          "  });",
+          "  if (response.status !== 200) {",
+          "    await response.body?.cancel();",
+          "    throw channelError('ARYEL_RELEASE_UNAVAILABLE', 'Desktop release channel is unavailable');",
+          "  }",
+          "  const releases = await readRelease(response);",
+          "  if (!Array.isArray(releases) || releases.length > 25) throw channelError('ARYEL_RELEASE_METADATA', 'Invalid desktop release list');",
+          "  let newest = null;",
+          "  for (const release of releases) {",
+          "    const version = stableVersion(release);",
+          "    if (!version || release.tag_name !== 'v' + version || (newest && !isNewer(version, newest.version))) continue;",
+          "    const name = 'Aryel-' + version + '-' + target;",
+          "    const url = 'https://github.com/' + repository + '/releases/download/v' + version + '/' + name;",
+          "    const matches = Array.isArray(release.assets) ? release.assets.filter(asset => asset && asset.name === name) : [];",
+          "    const asset = matches.length === 1 ? matches[0] : null;",
+          "    if (asset && asset.browser_download_url === url && asset.state === 'uploaded' &&",
+          "        Number.isSafeInteger(asset.size) && asset.size > 0 && asset.size <= maxSize && /^sha256:[a-f0-9]{64}$/.test(asset.digest)) {",
+          "      newest = { version, name, url, size: asset.size, sha256: asset.digest.slice(7) };",
+          "    }",
+          "    if (version === legacyDistribution.version && !matches.length && Object.hasOwn(legacyDistribution.assets, target)) {",
+          "      newest = { version, name,",
+          "        url: 'https://raw.githubusercontent.com/' + repository + '/' + legacyDistribution.ref + '/' + name,",
+          "        sha256: legacyDistribution.assets[target] };",
+          "    }",
+          "  }",
+          "  if (!newest) throw channelError('ARYEL_RELEASE_UNVERIFIED', 'No verified package for this desktop target');",
+          "  return isNewer(newest.version, current) ? newest : null;",
+          "}",
+          "",
+          "module.exports = { latestInstaller, checkRelease, checkDesktopRelease, stageInstaller, startInstaller };"
+          ].join('\n');
+          change('src/updates.cjs', "module.exports = { latestInstaller, checkRelease, stageInstaller, startInstaller };", upstreamPortCode);
+          change('src/main.cjs', "const { checkRelease, stageInstaller, startInstaller } = require('./updates.cjs');",
+           "const { checkRelease, checkDesktopRelease, stageInstaller, startInstaller } = require('./updates.cjs');");
+          change('src/main.cjs', 'this.updateCheck = checkRelease(app.getVersion()).catch(error => {',
+           'const discover = process.platform === "win32" ? checkRelease(app.getVersion())\n        : checkDesktopRelease(app.getVersion(), process.platform, process.arch);\n      this.updateCheck = discover.catch(error => {');
+          change('src/main.cjs', "return release ? { status: 'available', version: release.version } : { status: 'current' };",
+           "return release ? { status: 'available', version: release.version,\n        ...(process.platform === 'win32' ? {} : { downloadURL: release.url, sha256: release.sha256 }) }\n        : { status: 'current' };");
+          change('src/ui/chrome.js', "button('İndirme sayfasını aç', 'external',\n            () => visit('https://aryel-browser.mertandoruk2947.chatgpt.site/indir/', true), 'primary-button')",
+           "button('Paketi indir', 'download',\n            () => visit(result.downloadURL, true), 'primary-button'),\n            node('code', 'field-label', 'SHA-256: ' + result.sha256)");
+          change('src/ui/chrome.js', "'Yeni sürüm listeleniyor, ancak Windows yükleyicisi doğrulanamadı.'",
+           "(state.windows ? 'Yeni sürüm listeleniyor, ancak Windows yükleyicisi doğrulanamadı.'\n            : 'Bu sistem için doğrulanmış bir paket bulunamadı.')");
+          change('scripts/package-macos.cjs', 'const [electronZip, appArchive, destination, rcodesign] = process.argv.slice(2);',
+           "const [electronZip, appArchive, destination, rcodesign, architecture = 'arm64'] = process.argv.slice(2);\n  assert.ok(['arm64','x64'].includes(architecture), 'known macOS target');");
+          change('scripts/package-macos.cjs', "assert.equal(header.readUInt32LE(4), 0x0100000c, 'Apple Silicon ARM64');",
+           "assert.equal(header.readUInt32LE(4), architecture === 'arm64' ? 0x0100000c : 0x01000007, 'macOS target architecture');");
+          change('scripts/package-macos.cjs', "'Aryel-' + version + '-macOS-arm64.tar.xz'", "'Aryel-' + version + '-macOS-' + architecture + '.tar.xz'");
+          fs.writeFileSync('test/desktop-channel.test.cjs', [
+          "'use strict';",
+          "const test = require('node:test');",
+          "const assert = require('node:assert/strict');",
+          "const {checkDesktopRelease} = require('../src/updates.cjs');",
+          "const root = 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/';",
+          "const release = (version, targets = [], overrides = {}) => ({tag_name:'v'+version, prerelease:false,draft:false,",
+          "  assets:targets.map(target=>{const name='Aryel-'+version+'-'+target; return {name, state:'uploaded',size:140,",
+          "  digest:'sha256:'+'e'.repeat(64), browser_download_url:root+'v'+version+'/'+name};}), ...overrides});",
+          "const lookup = (data) => async (url, options) => {",
+          "  assert.match(url, /releases\\?per_page=25$/); assert.equal(options.redirect,'error'); return Response.json(data);",
+          "};",
+          "test('platform channel searches stable native packages without downgrading or selecting a different architecture', async()=>{",
+          "  const data = [release('1.6.6',['linux-x64.deb']),release('1.6.3'), release('1.6.4',['macOS-arm64.tar.xz','macOS-x64.tar.xz']),",
+          "    release('1.6.5',['linux-arm64.deb']),release('1.7.0',['macOS-arm64.tar.xz'],{prerelease:true})];",
+          "  assert.equal((await checkDesktopRelease('1.6.3','linux','x64',lookup(data))).version,'1.6.6');",
+          "  assert.equal((await checkDesktopRelease('1.6.3','linux','arm64',lookup(data))).version,'1.6.5');",
+          "  assert.equal((await checkDesktopRelease('1.6.3','darwin','arm64',lookup(data))).version,'1.6.4');",
+          "  assert.equal((await checkDesktopRelease('1.6.3','darwin','x64',lookup(data))).version,'1.6.4');",
+          "  assert.equal(await checkDesktopRelease('1.6.5','darwin','arm64',lookup(data)),null);",
+          "  const legacy = await checkDesktopRelease('1.6.0','darwin','arm64',lookup([release('1.6.3')]));",
+          "  assert.equal(legacy.version,'1.6.3'); assert.match(legacy.sha256,/^[a-f0-9]{64}$/);",
+          "  await assert.rejects(checkDesktopRelease('1.6.3','darwin','x64',lookup([release('1.6.3')])),{code:'ARYEL_RELEASE_UNVERIFIED'});",
+          "});",
+          "test('platform channel rejects unverified assets and draft releases', async()=>{",
+          "  const good = release('1.6.5',['linux-x64.deb']); const badDigest = release('1.6.6',['linux-x64.deb']);",
+          "  badDigest.assets[0].digest='';",
+          "  const badURL = release('1.6.7',['linux-x64.deb']); badURL.assets[0].browser_download_url='https://example.test/setup.deb';",
+          "  const duplicate = release('1.6.8',['linux-x64.deb','linux-x64.deb']);",
+          "  const draft = release('1.6.9',['linux-x64.deb'],{draft:true});",
+          "  assert.equal((await checkDesktopRelease('1.6.4','linux','x64',lookup([badURL,badDigest,draft,duplicate,good]))).version,'1.6.5');",
+          "});",
+          ""
+          ].join('\n'));
+          NODE
+          node "$RUNNER_TEMP/aryel-ports.cjs" "$VER"
+          npm ci --no-fund --no-audit
+          node -p 'require("electron")' || node node_modules/electron/install.js
+          npm test
+      - name: Build and install native Debian package
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "srcdir/Aryel-$VER"
+          [[ "$(node -p process.arch)" == "$ARCH" ]]
+          npm run dist:linux-dir -- "--$ARCH"
+          packed=release/linux-unpacked
+          if [[ "$ARCH" == arm64 ]]; then packed=release/linux-arm64-unpacked; fi
+          npm run dist:linux -- "$packed" "$ARCH" ../../out
+          package="$PWD/../../out/Aryel-$VER-linux-$ARCH.deb"
+          test "$(dpkg-deb -f "$package" Version)" = "$VER"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq "$package" xvfb xdotool xauth
+          test "$(dpkg-query -W -f='\${Version}' aryel)" = "$VER"
+          test "$(stat -c '%u:%g:%a' /opt/Aryel/chrome-sandbox)" = '0:0:4755'
+          test "$(command -v xdotool)" = /usr/bin/xdotool
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/aryel-user" XDG_CACHE_HOME="$RUNNER_TEMP/aryel-cache"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          test "$(id -u)" != 0
+          timeout 60s xvfb-run -a bash -euc '
+            /opt/Aryel/aryel > "$RUNNER_TEMP/aryel-smoke.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; cat \"$RUNNER_TEMP/aryel-smoke.log\"" EXIT
+            for i in $(seq 1 25); do
+              kill -0 "$pid"
+              if xdotool search --onlyvisible --pid "$pid" >/dev/null; then
+                echo "PASS native installed Aryel window"
+                exit 0
+              fi
+              sleep 1
+            done
+            exit 1
+          '
+      - name: Build and launch native macOS app
+        if: matrix.platform == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "srcdir/Aryel-$VER"
+          [[ "$(node -p process.arch)" == "$ARCH" ]]
+          npm run build:motion
+          node ./node_modules/electron-builder/cli.js --dir --mac "--$ARCH" --publish never -c.mac.identity=null
+          asar="$(find release -path '*/Contents/Resources/app.asar' -print -quit)"
+          test -n "$asar"
+          electron="$(node -p 'require("electron/package.json").version')"
+          zip="electron-v$electron-darwin-$ARCH.zip"
+          curl -fLsS --retry 2 --max-time 120 "https://github.com/electron/electron/releases/download/v$electron/$zip" -o "$zip"
+          node -e 'const fs=require("node:fs"),c=require("node:crypto"),a=require("node:assert/strict"),f=process.argv[1]; a.equal(c.createHash("sha256").update(fs.readFileSync(f)).digest("hex"),require("./node_modules/electron/checksums.json")[f]);' "$zip"
+          npm run dist:mac -- "$zip" "$asar" ../../out - "$ARCH"
+          archive="../../out/Aryel-$VER-macOS-$ARCH.tar.xz"
+          mkdir -p "$RUNNER_TEMP/installed"
+          tar -xJf "$archive" -C "$RUNNER_TEMP/installed"
+          installed="$RUNNER_TEMP/installed/Aryel.app"
+          codesign --verify --deep --strict "$installed"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$installed/Contents/Info.plist")" = "$VER"
+          arch_name="$ARCH"
+          if [[ "$ARCH" == x64 ]]; then arch_name=x86_64; fi
+          lipo -verify_arch "$arch_name" "$installed/Contents/MacOS/Aryel"
+          cat > "$RUNNER_TEMP/aryel-mac-window.swift" <<'SWIFT'
+          import CoreGraphics
+          import Foundation
+          let pid = Int(CommandLine.arguments[1])!
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+          let visible = windows.contains { entry in
+            guard (entry[kCGWindowOwnerPID as String] as? Int) == pid,
+                  (entry[kCGWindowLayer as String] as? Int) == 0,
+                  let bounds = entry[kCGWindowBounds as String] as? [String: Double]
+            else { return false }
+            return (bounds["Width"] ?? 0) >= 300 && (bounds["Height"] ?? 0) >= 200
+          }
+          exit(visible ? 0 : 1)
+          SWIFT
+          swiftc "$RUNNER_TEMP/aryel-mac-window.swift" -o "$RUNNER_TEMP/aryel-mac-window"
+          open -na "$installed"
+          for i in $(seq 1 35); do
+            pid="$(pgrep -of "^$installed/Contents/MacOS/Aryel( |$)" || true)"
+            if [[ -n "$pid" ]] && "$RUNNER_TEMP/aryel-mac-window" "$pid" &&
+               test -d "$HOME/Library/Application Support/Aryel/profiles/default"; then
+              echo 'PASS native installed macOS window and writable browser profile'
+              kill "$pid" || true
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Record SHA-256 and exact port source
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$PLATFORM" == linux && "$ARCH" == x64 ]]; then
+            ( cd srcdir && zip -rq "../out/Aryel-$VER-Desktop-kaynak.zip" "Aryel-$VER" -x '*/node_modules/*' '*/release/*' )
+          fi
+          cd out
+          shasum -a 256 Aryel-* > "SHA256SUMS-$PLATFORM-$ARCH"
+          shasum -a 256 -c "SHA256SUMS-$PLATFORM-$ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-${{ matrix.version }}-${{ matrix.platform }}-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
