@@ -1,0 +1,73 @@
+name: Verify integrated Aryel desktop preview on Windows
+on:
+  push:
+    branches: ['ci/aryel-adblock-spa-preview']
+    paths: ['ci/desktop-preview/**']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Retrieve and verify published Windows base
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'aep-ui-base-166.zip'
+          curl.exe -fLsS --connect-timeout 15 --max-time 90 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.6/Aryel-1.6.6-Windows-kaynak.zip' -o $archive
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $archive).Hash -ne '6F74E1355289F96C92A13D47A9650916E98C601845ED27FF6DAE8B904979C2FD') { throw 'Base source digest mismatch' }
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:RUNNER_TEMP/aep-ui"
+      - name: Apply four verified desktop patches
+        shell: bash
+        run: |
+          set -euo pipefail
+          p="$RUNNER_TEMP/aryel-preview.patch"
+          bundle="$GITHUB_WORKSPACE/ci/desktop-preview/patches.gzip.b64"
+          cd "$RUNNER_TEMP/aep-ui/Aryel-1.6.6"
+          hashes=(dcd920789c4f0594dc97474e37bb3f004e15ea4306c30a5e32387021d4785989 5f521b1a2efa781b427d750409cb77e8a915758b2be8eaf2b4864fb625952cca 160a9465ec6f04f664356fdc3e1fbc53e510b894ca491df2c32b2f4d9a9b8878 42ab89258f34f3827aad724ae3925d784b7c69e9be085523dc815ace15a6aead)
+          i=0
+          while IFS= read -r encoded; do
+            [[ "$i" -lt 4 ]]
+            printf '%s' "$encoded" | tr -d '\r' | base64 -d | gzip -dc > "$p"
+            printf '%s  %s\n' "${hashes[$i]}" "$p" | sha256sum -c -
+            git apply --check --ignore-space-change --whitespace=nowarn "$p"
+            git apply --ignore-space-change --whitespace=nowarn "$p"
+            i=$((i+1))
+          done < "$bundle"
+          [[ "$i" -eq 4 ]]
+      - name: Run Windows browser and extension regression tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location "$env:RUNNER_TEMP/aep-ui/Aryel-1.6.6"
+          npm ci --no-fund --no-audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -p 'require("electron")'
+          if ($LASTEXITCODE -ne 0) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:motion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in 'aep-ui.desktop.cjs','extension-catalog.desktop.cjs','adblock-spa.desktop.cjs','tab-close-motion.desktop.cjs','tabs-zoom.desktop.cjs','download-consent.desktop.cjs','chatgpt-sidebar.desktop.cjs') {
+            node "test/$test"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP 'Aryel-Desktop-Integrated-Preview'
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -Recurse assets,installer,scripts,src,test,examples,package.json,package-lock.json,README.md,RELEASE-1.6.6.md $stage
+          Compress-Archive -Path $stage -DestinationPath "$env:RUNNER_TEMP/Aryel-Desktop-Integrated-Preview-source.zip"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-Desktop-Integrated-Preview-source
+          path: ${{ runner.temp }}/Aryel-Desktop-Integrated-Preview-source.zip
+          if-no-files-found: error
