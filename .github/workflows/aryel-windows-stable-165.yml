@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 env:
   GH_REPO: mertandoruksahinli69-ship-it/Aryel
-  CANDIDATE_SHA: 5d09883ec1a5dbd7f194eb644c40fd4f3e1a1e13
+  CANDIDATE_SHA: 9c51086455354a21c10c8646f1bfb6268d73b441
   GH_TOKEN: ${{ github.token }}
 jobs:
   upgrade:
