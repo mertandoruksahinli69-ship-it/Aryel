@@ -1,0 +1,171 @@
+name: Aryel Windows 1.6.6 hotfix candidate
+on:
+  push:
+    branches: ['ci/aryel-windows-1.6.6']
+    paths: ['.github/workflows/aryel-windows-hotfix-166.yml']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 23
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify production source and apply toolbar hotfix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'aryel-165-source.zip'
+          curl.exe -fLsS --connect-timeout 15 --max-time 100 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.5/Aryel-1.6.5-Windows-kaynak.zip' -o $zip
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $zip).Hash -ne '649D5AF63E4F04F8EFFC45CC1ADB15BD52980E554472970C7E3B72F0984D15BB') { throw 'Official source digest mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/candidate"
+          Set-Location "$env:RUNNER_TEMP/candidate/Aryel-1.6.5"
+          @'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const update = (file, transform) => {
+            const source = fs.readFileSync(file, 'utf8');
+            const output = transform(source);
+            assert.notEqual(source, output, file);
+            fs.writeFileSync(file, output);
+          };
+          for (const file of ['package.json','package-lock.json']) {
+            update(file, text => text.replace(/^( {2}| {6})"version": "1\.6\.5",/gm,
+              (value, indent, offset) => offset < 350 ? indent + '"version": "1.6.6",' : value));
+            assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).version, '1.6.6');
+          }
+          assert.equal(JSON.parse(fs.readFileSync('package-lock.json','utf8')).packages[''].version, '1.6.6');
+          update('src/ui/icons.js', text => text.replace(/^  'undo-tab': [^\r\n]*/m,
+            '  \'undo-tab\': \'<path d="m9 6-5 5 5 5M4 11h10a6 6 0 0 1 6 6v1"/>\','));
+          update('test/tabs-zoom.desktop.cjs', text => {
+            const before = '    assert.equal(await undo.isDisabled(), true);';
+            const eol = text.includes('\r\n') ? '\r\n' : '\n';
+            return text.replace(before, [
+              before,
+              "    assert.equal(await undo.getAttribute('aria-label'), 'Kapanan sekmeyi geri aç');",
+              "    const svg = undo.locator('svg');",
+              "    assert.equal(await svg.getAttribute('viewBox'), '0 0 24 24');",
+              "    assert.equal(await svg.getAttribute('stroke'), 'currentColor');",
+              "    assert.equal(await svg.locator('path').count(), 1);",
+              "    assert.equal(await svg.locator('path').getAttribute('d'), 'm9 6-5 5 5 5M4 11h10a6 6 0 0 1 6 6v1');",
+              "    const glyph = await svg.locator('path').evaluate(path => { const b = path.getBBox(); return [b.x, b.y, b.width, b.height]; });",
+              "    assert.deepEqual(glyph, [4, 6, 16, 12]);",
+              "    console.log('PASS simplified undo icon renders within the toolbar viewBox');"
+            ].join(eol));
+          });
+          fs.writeFileSync('RELEASE-1.6.6.md', '# Aryel Windows 1.6.6\n\nYer imlerinin yanındaki kapanan sekmeyi geri açma simgesi sadeleştirildi. Düğmenin işlevi, konumu ve Ctrl+Shift+T kısayolu değişmedi.\n');
+          '@ | Set-Content -LiteralPath "$env:RUNNER_TEMP/aryel-166-hotfix.cjs" -Encoding utf8
+          node "$env:RUNNER_TEMP/aryel-166-hotfix.cjs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm ci --no-fund --no-audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -p 'require("electron")'
+          if ($LASTEXITCODE -ne 0) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node -e 'const fs=require("fs"),z=require("zlib"),h=require("crypto"); if(h.createHash("sha256").update(z.gunzipSync(fs.readFileSync("src/filters/easylist-easyprivacy.bin.gz"))).digest("hex")!=="7df1a089df1da20de70f90b9e5a29a77297c9f809071f47660507c0b966b3e65") process.exit(1)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run unit and Windows toolbar tests
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/candidate/Aryel-1.6.5"
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:motion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($test in 'download-consent.desktop.cjs','tabs-zoom.desktop.cjs','chatgpt-sidebar.desktop.cjs') {
+            node "test/$test"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Compile Windows installer and package exact source
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/candidate/Aryel-1.6.5"
+          npm run dist:win-dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $inno = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $inno)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+            if ((Get-FileHash $setup).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup SHA-256 mismatch' }
+            $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -or -not (Test-Path $inno)) { throw 'Inno Setup installation failed' }
+          }
+          $log = node scripts/compress-installer.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $m = [regex]::Match(($log -join "`n"), 'Inno Setup /DPayloadBytes=(\d+)')
+          if (-not $m.Success) { throw 'Payload byte count missing' }
+          & $inno '/DAppVersion=1.6.6' "/DPayloadBytes=$($m.Groups[1].Value)" 'installer/Aryel.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item 'release/Aryel-Setup-1.6.6-x64.exe'
+          if ($exe.Length -lt 1MB) { throw 'Installer is incomplete' }
+          $dir = Join-Path $env:RUNNER_TEMP 'Aryel166SandboxedInstall'
+          $profile = Join-Path $env:RUNNER_TEMP 'Aryel166SandboxedProfile'
+          New-Item -Type Directory -Path $profile | Out-Null
+          $install = Start-Process $exe.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"') -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'New installer failed' }
+          $browser = Join-Path $dir 'Aryel.exe'
+          if ((Get-Item $browser).VersionInfo.ProductVersion -notlike '1.6.6*') { throw 'Installed version mismatch' }
+          $old = $env:LOCALAPPDATA
+          try {
+            $env:LOCALAPPDATA = $profile
+            $app = Start-Process $browser -PassThru
+          } finally { $env:LOCALAPPDATA = $old }
+          try {
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited -or $app.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            }
+            if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Installed window did not open' }
+            if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) { throw 'Installed window did not close normally' }
+          } finally { if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue } }
+          $oldSetup = Join-Path $env:RUNNER_TEMP 'Aryel-Setup-1.6.5-x64.exe'
+          curl.exe -fLsS --connect-timeout 15 --max-time 120 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.5/Aryel-Setup-1.6.5-x64.exe' -o $oldSetup
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $oldSetup).Hash -ne '322E1A07157BE2745B0E1493DDC92779CEC5F4434D6D2AF46B9F8DC09A9A05C6') { throw 'Prior stable installer digest mismatch' }
+          $upgradeDir = Join-Path $env:RUNNER_TEMP 'Aryel166Upgrade'
+          $upgradeProfile = Join-Path $env:RUNNER_TEMP 'Aryel166UpgradeProfile'
+          $fixture = 'test/in-place-upgrade.desktop.cjs'
+          function Install-UpgradeFixture([string]$package) {
+            $p = Start-Process $package -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $upgradeDir + '"') -PassThru
+            if (-not $p.WaitForExit(180000)) { Stop-Process -Id $p.Id -ErrorAction SilentlyContinue; throw 'Upgrade installer timed out' }
+            if ($p.ExitCode -ne 0) { throw 'Upgrade installer failed' }
+          }
+          Install-UpgradeFixture $oldSetup
+          node $fixture seed $upgradeProfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Install-UpgradeFixture $exe.FullName
+          $upgraded = Join-Path $upgradeDir 'Aryel.exe'
+          if ((Get-Item $upgraded).VersionInfo.ProductVersion -notlike '1.6.6*') { throw 'Upgraded version mismatch' }
+          $previousLocal = $env:LOCALAPPDATA
+          try {
+            $env:LOCALAPPDATA = $upgradeProfile
+            $upgradedApp = Start-Process $upgraded -PassThru
+          } finally { $env:LOCALAPPDATA = $previousLocal }
+          try {
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              $upgradedApp.Refresh()
+              if ($upgradedApp.HasExited -or $upgradedApp.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            }
+            if ($upgradedApp.HasExited -or $upgradedApp.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Upgraded window did not open' }
+            if (-not $upgradedApp.CloseMainWindow() -or -not $upgradedApp.WaitForExit(15000)) { throw 'Upgraded window did not close normally' }
+          } finally { if (-not $upgradedApp.HasExited) { Stop-Process -Id $upgradedApp.Id -ErrorAction SilentlyContinue } }
+          node $fixture verify $upgradeProfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:RUNNER_TEMP 'aryel-166-artifacts'
+          New-Item -Type Directory -Path $out | Out-Null
+          Copy-Item $exe.FullName $out
+          $stage = Join-Path $env:RUNNER_TEMP 'Aryel-1.6.6'
+          New-Item -Type Directory -Path $stage | Out-Null
+          Copy-Item -Recurse assets,installer,scripts,src,test,package.json,package-lock.json,README.md,RELEASE-1.6.6.md $stage
+          Compress-Archive -Path $stage -DestinationPath (Join-Path $out 'Aryel-1.6.6-Windows-kaynak.zip')
+          Get-ChildItem $out -File | ForEach-Object { (Get-FileHash $_).Hash.ToLower() + '  ' + $_.Name } | Set-Content (Join-Path $out 'SHA256SUMS')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-1.6.6-Windows-candidate
+          path: ${{ runner.temp }}/aryel-166-artifacts/*
+          if-no-files-found: error
