@@ -70,13 +70,50 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build:motion
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # FirstWindow may represent the initial, still-navigating document on Windows.
+          # Wait for the real restored document and feed the page a trusted Windows wheel via Chromium input.
           $file = 'test/tabs-zoom.desktop.cjs'
           $fixtureText = [IO.File]::ReadAllText((Resolve-Path $file))
           $before = '    const chrome = await browser.firstWindow();'
           if (-not $fixtureText.Contains($before)) { throw 'Tab smoke fixture layout changed' }
           $after = $before + "`n" + "    await chrome.waitForURL('aryel://chrome/index.html');" + "`n" + "    await chrome.locator('#tabs [role=tab]').first().waitFor();"
-          [IO.File]::WriteAllText((Resolve-Path $file), $fixtureText.Replace($before,$after), [Text.UTF8Encoding]::new($false))
+          $fixtureText = $fixtureText.Replace($before,$after)
+          $start = $fixtureText.IndexOf('    const wheel =')
+          $end = $fixtureText.IndexOf('  } finally {', $start)
+          if ($start -lt 0 -or $end -lt 0) { throw 'Could not locate wheel fixture' }
+          $wheel = @'
+              const target = browser.context().pages().find(page => page.url() === base + '/one');
+              assert.ok(target, 'restored page target');
+              await target.locator('main').waitFor();
+              await browser.evaluate(({ webContents }, url) => {
+                const wc = webContents.getAllWebContents().find(item => item.getURL() === url);
+                globalThis.__testZoomRequests = [];
+                wc.ipc.prependListener('aryel:page-wheel-zoom', (_event, step) => globalThis.__testZoomRequests.push(step));
+              }, base + '/one');
+              await target.mouse.move(120, 150);
+              const wheel = async (dy, control) => {
+                if (control) await target.keyboard.down('Control');
+                try { await target.mouse.wheel(0, dy); }
+                finally { if (control) await target.keyboard.up('Control'); }
+              };
+              try {
+                await wheel(-120, true);
+                await until(async () => (await state()).active.zoom === 110, 'Ctrl + wheel up zooms page to 110%');
+                await sleep(200);
+                await wheel(120, true);
+                await until(async () => (await state()).active.zoom === 100, 'Ctrl + wheel down zooms page to 100%');
+                await sleep(200);
+                await wheel(120, false);
+                await sleep(250);
+                assert.equal((await state()).active.zoom, 100);
+                assert.deepEqual(await browser.evaluate(() => globalThis.__testZoomRequests), [10, -10]);
+              } catch (error) {
+                console.error('Wheel diagnostic:', await browser.evaluate(() => globalThis.__testZoomRequests),
+                  'actual zoom:', (await state()).active.zoom);
+                throw error;
+              }
+              console.log('PASS trusted Ctrl + wheel zooms the page without plain-wheel zoom');
+          '@
+          [IO.File]::WriteAllText((Resolve-Path $file), $fixtureText.Substring(0,$start) + $wheel + "`n" + $fixtureText.Substring($end), [Text.UTF8Encoding]::new($false))
           foreach ($test in 'download-consent.desktop.cjs','tabs-zoom.desktop.cjs','chatgpt-sidebar.desktop.cjs') {
             node "test/$test"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
