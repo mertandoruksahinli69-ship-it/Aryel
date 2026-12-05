@@ -32,7 +32,8 @@ jobs:
         run: |
           set -euo pipefail
           patchfile="$RUNNER_TEMP/aryel-165.patch"
-          base64 -d "$GITHUB_WORKSPACE/ci/aryel-165/changes.patch.gz.b64" | gzip -dc > "$patchfile"
+          tr -d '\r\n' < "$GITHUB_WORKSPACE/ci/aryel-165/changes.patch.gz.b64" | base64 -d | gzip -dc > "$patchfile"
+          echo "77effc7d28b9752dcc1916349600c795ffd540a59f715f81b731e53a84392040  $patchfile" | sha256sum -c
           cd "$RUNNER_TEMP/candidate/Aryel-1.6.4"
           git apply --check --ignore-space-change --whitespace=nowarn "$patchfile"
           git apply --ignore-space-change --whitespace=nowarn "$patchfile"
