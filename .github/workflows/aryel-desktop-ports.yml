@@ -5,6 +5,9 @@ on:
     paths: ['.github/workflows/aryel-desktop-ports.yml']
 permissions:
   contents: read
+concurrency:
+  group: aryel-verified-desktop-ports
+  cancel-in-progress: true
 jobs:
   native:
     name: Aryel ${{ matrix.version }} ${{ matrix.platform }} ${{ matrix.arch }}
@@ -215,9 +218,12 @@ jobs:
           test "$(dpkg-deb -f "$package" Version)" = "$VER"
           sudo apt-get update -qq
           sudo apt-get install -y -qq "$package" xvfb xdotool xauth
-          test "$(dpkg-query -W -f='\${Version}' aryel)" = "$VER"
-          test "$(stat -c '%u:%g:%a' /opt/Aryel/chrome-sandbox)" = '0:0:4755'
-          test "$(command -v xdotool)" = /usr/bin/xdotool
+          installed_version="$(dpkg --status aryel | sed -n 's/^Version: //p')"
+          actual_sandbox="$(stat -c '%u:%g:%a' /opt/Aryel/chrome-sandbox)"
+          echo "Installed Aryel: $installed_version, Chromium sandbox UID:GID:mode: $actual_sandbox"
+          [[ "$installed_version" == "$VER" ]]
+          [[ "$actual_sandbox" == '0:0:4755' ]]
+          command -v xdotool
           export XDG_CONFIG_HOME="$RUNNER_TEMP/aryel-user" XDG_CACHE_HOME="$RUNNER_TEMP/aryel-cache"
           mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
           test "$(id -u)" != 0
