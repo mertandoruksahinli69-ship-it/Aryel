@@ -1,0 +1,133 @@
+name: Publish tested Aryel Windows 1.6.5
+on:
+  push:
+    branches: ['ci/aryel-windows-1.6.5']
+    paths: ['.github/workflows/aryel-windows-stable-165.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: aryel-stable-windows-165
+  cancel-in-progress: false
+env:
+  GH_REPO: mertandoruksahinli69-ship-it/Aryel
+  CANDIDATE_SHA: 5d09883ec1a5dbd7f194eb644c40fd4f3e1a1e13
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    outputs:
+      run: ${{ steps.candidate.outputs.run }}
+      installer_hash: ${{ steps.candidate.outputs.installer_hash }}
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Verify candidate provenance and test upgrade from 1.6.4
+        id: candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -ne $env:GH_REPO) { throw 'Unexpected repository' }
+          $run = $null
+          for ($i=0; $i -lt 60; $i++) {
+            $reply = gh api "repos/$env:GH_REPO/actions/workflows/aryel-windows-165.yml/runs?head_sha=$env:CANDIDATE_SHA&event=push"
+            if ($LASTEXITCODE -ne 0) { throw 'Candidate lookup failed' }
+            $run = ($reply | ConvertFrom-Json).workflow_runs | Where-Object { $_.head_sha -eq $env:CANDIDATE_SHA -and $_.head_branch -eq 'ci/aryel-windows-1.6.5' } | Select-Object -First 1
+            if ($run -and $run.status -eq 'completed') { break }
+            Start-Sleep -Seconds 15
+          }
+          if (-not $run -or $run.conclusion -ne 'success') { throw "Candidate did not pass: $($run.conclusion)" }
+          $artifact = Join-Path $env:RUNNER_TEMP 'aryel-165-verified'
+          gh run download $run.id --name 'Aryel-1.6.5-Windows-candidate' --dir $artifact
+          if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve candidate' }
+          $installer = Join-Path $artifact 'Aryel-Setup-1.6.5-x64.exe'
+          $sourceName = 'Aryel-1.6.5-Windows-kaynak.zip'
+          $source = Join-Path $artifact $sourceName
+          $shaFile = Join-Path $artifact 'SHA256SUMS'
+          if (@(Get-ChildItem -File $artifact).Count -ne 3) { throw 'Unexpected candidate asset count' }
+          foreach ($f in $installer,$source) {
+            $sum = (Get-FileHash -LiteralPath $f).Hash.ToLower()
+            $line = $sum + '  ' + (Split-Path $f -Leaf)
+            if (-not ((Get-Content -LiteralPath $shaFile) -ccontains $line)) { throw "Asset digest mismatch: $f" }
+          }
+          $old = Join-Path $env:RUNNER_TEMP 'Aryel-Setup-1.6.4-x64.exe'
+          Invoke-WebRequest 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.4/Aryel-Setup-1.6.4-x64.exe' -OutFile $old
+          if ((Get-FileHash $old).Hash -ne 'B2A59637FB935D4E2A9A4E6BEE253022CA4A151EC99B392629347E5FC1E70EC7') { throw 'Stable installer digest mismatch' }
+          $unpacked = Join-Path $env:RUNNER_TEMP 'aryel-165-source'
+          Expand-Archive -LiteralPath $source -DestinationPath $unpacked
+          $fixture = Join-Path $unpacked 'Aryel-1.6.5/test/in-place-upgrade.desktop.cjs'
+          $installDir = Join-Path $env:RUNNER_TEMP 'Aryel 165 Upgrade'
+          $profile = Join-Path $env:RUNNER_TEMP 'Aryel 165 Upgrade Profile'
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $installDir + '"'))
+          function Start-Fixture([string]$version) {
+            $binary = Join-Path $installDir 'Aryel.exe'
+            if ((Get-Item $binary).VersionInfo.ProductVersion -notlike "$version*") { throw "Wrong version $version" }
+            $before = $env:LOCALAPPDATA
+            try {
+              $env:LOCALAPPDATA = $profile
+              $proc = Start-Process $binary -PassThru
+            } finally { $env:LOCALAPPDATA = $before }
+            try {
+              for ($i=0; $i -lt 40; $i++) {
+                Start-Sleep -Milliseconds 750
+                $proc.Refresh()
+                if ($proc.HasExited -or $proc.MainWindowHandle -ne [IntPtr]::Zero) { break }
+              }
+              if ($proc.HasExited -or $proc.MainWindowHandle -eq [IntPtr]::Zero) { throw "Aryel $version did not open" }
+              if (-not $proc.CloseMainWindow() -or -not $proc.WaitForExit(15000)) { throw "Aryel $version did not close normally" }
+            } finally { if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue } }
+          }
+          if ((Start-Process $old -ArgumentList $argsList -Wait -PassThru).ExitCode -ne 0) { throw '1.6.4 installation failed' }
+          node $fixture seed $profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Start-Fixture '1.6.4'
+          if ((Start-Process $installer -ArgumentList $argsList -Wait -PassThru).ExitCode -ne 0) { throw '1.6.5 upgrade failed' }
+          Start-Fixture '1.6.5'
+          node $fixture verify $profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "run=$($run.id)" >> $env:GITHUB_OUTPUT
+          "installer_hash=$((Get-FileHash $installer).Hash.ToLower())" >> $env:GITHUB_OUTPUT
+  publish:
+    needs: upgrade
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RUN_ID: ${{ needs.upgrade.outputs.run }}
+      INSTALLER_SHA: ${{ needs.upgrade.outputs.installer_hash }}
+    steps:
+      - name: Release exact verified candidate and confirm latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "$GH_REPO" && "$RUN_ID" =~ ^[0-9]+$ && "$INSTALLER_SHA" =~ ^[a-f0-9]{64}$ ]]
+          gh run view "$RUN_ID" --json conclusion,headSha | jq -e --arg sha "$CANDIDATE_SHA" '.conclusion=="success" and .headSha==$sha'
+          [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" == 'v1.6.4' ]]
+          if gh release view v1.6.5 --json tagName >/dev/null 2>&1; then echo 'v1.6.5 already exists'; exit 1; fi
+          gh run download "$RUN_ID" --name Aryel-1.6.5-Windows-candidate --dir artifacts
+          cd artifacts
+          tr -d '\r' < SHA256SUMS | sha256sum --check --strict -
+          echo "$INSTALLER_SHA  Aryel-Setup-1.6.5-x64.exe" | sha256sum -c -
+          cat > notes.md <<'NOTES'
+          ## Aryel Windows 1.6.5
+          
+          - Normal indirmeler ayrı Aryel depolama onayı olmadan kaydedilir. Mevcut kayıt konumu tercihi ve riskli dosya açma uyarıları korunur.
+          - Yer imlerinin yanındaki düğme son kapanan sekmeyi geri açar. En çok 25 bağlantı, 30 dakika yalnızca bellekte tutulur. Gizli pencereler kayıt tutmaz.
+          - Ctrl + fare tekerleği web sayfasını yakınlaştırır veya uzaklaştırır.
+          - EasyList ve EasyPrivacy yenilendi; sonradan eklenen reklam kutuları da filtrelenir.
+          - ChatGPT kenar çubuğu için tıklama regresyon testi eklendi. Giriş yapılmış oturumdaki bildirim henüz doğrulanmadı.
+          
+          Windows x64 kurulumu ve 1.6.4'ten yerinde yükseltme test edildi. Android, macOS ve Linux paketleri bu sürümde değişmedi.
+          NOTES
+          gh release create v1.6.5 --draft --target "$CANDIDATE_SHA" --title 'Aryel Windows 1.6.5' --notes-file notes.md \
+            Aryel-Setup-1.6.5-x64.exe Aryel-1.6.5-Windows-kaynak.zip SHA256SUMS
+          gh api "repos/$GH_REPO/releases" --jq '.[]|select(.tag_name=="v1.6.5" and .draft)' |
+            jq -e --arg sha "sha256:$INSTALLER_SHA" '.assets|length==3 and any(.[]; .name=="Aryel-Setup-1.6.5-x64.exe" and .state=="uploaded" and .digest==$sha)'
+          gh release edit v1.6.5 --draft=false --prerelease=false --latest
+          gh api "repos/$GH_REPO/releases/latest" |
+            jq -e --arg sha "sha256:$INSTALLER_SHA" '.tag_name=="v1.6.5" and .draft==false and .prerelease==false and any(.assets[]; .name=="Aryel-Setup-1.6.5-x64.exe" and .digest==$sha)'
