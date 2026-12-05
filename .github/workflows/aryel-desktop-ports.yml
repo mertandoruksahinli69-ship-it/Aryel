@@ -74,6 +74,11 @@ jobs:
           "    'linux-arm64.deb': '129d1d3c742ec6833a854ee2e4ea22f455ff6a337fddb8a61fd9e922c004d4ec'",
           "  }",
           "};",
+          "function desktopError(code, message) { return Object.assign(new Error(message), { code }); }",
+          "function desktopNewer(candidate, current) {",
+          "  const installed = current.split('.').map(Number);",
+          "  return candidate.split('.').map((part, i) => Number(part) - installed[i]).find(delta => delta !== 0) > 0;",
+          "}",
           "function desktopTarget(platform, arch) {",
           "  if (!['x64', 'arm64'].includes(arch)) return null;",
           "  if (platform === 'linux') return 'linux-' + arch + '.deb';",
@@ -82,21 +87,35 @@ jobs:
           "}",
           "async function checkDesktopRelease(current, platform, arch, request = fetch) {",
           "  const target = desktopTarget(platform, arch);",
-          "  if (!target || !versionPattern.test(current)) throw channelError('ARYEL_RELEASE_METADATA', 'Unsupported desktop update target');",
+          "  if (!target || !versionPattern.test(current)) throw desktopError('ARYEL_RELEASE_METADATA', 'Unsupported desktop update target');",
           "  const response = await request(desktopChannel, {",
           "    headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },",
           "    redirect: 'error', signal: AbortSignal.timeout(12000)",
           "  });",
           "  if (response.status !== 200) {",
           "    await response.body?.cancel();",
-          "    throw channelError('ARYEL_RELEASE_UNAVAILABLE', 'Desktop release channel is unavailable');",
+          "    throw desktopError('ARYEL_RELEASE_UNAVAILABLE', 'Desktop release channel is unavailable');",
           "  }",
-          "  const releases = await readRelease(response);",
-          "  if (!Array.isArray(releases) || releases.length > 25) throw channelError('ARYEL_RELEASE_METADATA', 'Invalid desktop release list');",
+          "  const cap = 1024 * 1024;",
+          "  if (!response.body || Number(response.headers.get('content-length')) > cap) {",
+          "    await response.body?.cancel();",
+          "    throw desktopError('ARYEL_RELEASE_METADATA', 'Desktop release metadata exceeds bounds');",
+          "  }",
+          "  const chunks = []; let size = 0;",
+          "  for await (const chunk of response.body) {",
+          "    size += chunk.byteLength;",
+          "    if (size > cap) throw desktopError('ARYEL_RELEASE_METADATA', 'Desktop release metadata exceeds bounds');",
+          "    chunks.push(Buffer.from(chunk));",
+          "  }",
+          "  let releases;",
+          "  try { releases = JSON.parse(Buffer.concat(chunks).toString('utf8')); }",
+          "  catch { throw desktopError('ARYEL_RELEASE_METADATA', 'Desktop release metadata is invalid JSON'); }",
+          "  if (!Array.isArray(releases) || releases.length > 25) throw desktopError('ARYEL_RELEASE_METADATA', 'Invalid desktop release list');",
           "  let newest = null;",
           "  for (const release of releases) {",
-          "    const version = stableVersion(release);",
-          "    if (!version || release.tag_name !== 'v' + version || (newest && !isNewer(version, newest.version))) continue;",
+          "    if (release?.draft !== false || release?.prerelease !== false || typeof release.tag_name !== 'string') continue;",
+          "    const version = release.tag_name.slice(1);",
+          "    if (!versionPattern.test(version) || release.tag_name !== 'v' + version || (newest && !desktopNewer(version, newest.version))) continue;",
           "    const name = 'Aryel-' + version + '-' + target;",
           "    const url = 'https://github.com/' + repository + '/releases/download/v' + version + '/' + name;",
           "    const matches = Array.isArray(release.assets) ? release.assets.filter(asset => asset && asset.name === name) : [];",
@@ -111,8 +130,8 @@ jobs:
           "        sha256: legacyDistribution.assets[target] };",
           "    }",
           "  }",
-          "  if (!newest) throw channelError('ARYEL_RELEASE_UNVERIFIED', 'No verified package for this desktop target');",
-          "  return isNewer(newest.version, current) ? newest : null;",
+          "  if (!newest) throw desktopError('ARYEL_RELEASE_UNVERIFIED', 'No verified package for this desktop target');",
+          "  return desktopNewer(newest.version, current) ? newest : null;",
           "}",
           "",
           "module.exports = { latestInstaller, checkRelease, checkDesktopRelease, stageInstaller, startInstaller };"
@@ -124,10 +143,19 @@ jobs:
            'const discover = process.platform === "win32" ? checkRelease(app.getVersion())\n        : checkDesktopRelease(app.getVersion(), process.platform, process.arch);\n      this.updateCheck = discover.catch(error => {');
           change('src/main.cjs', "return release ? { status: 'available', version: release.version } : { status: 'current' };",
            "return release ? { status: 'available', version: release.version,\n        ...(process.platform === 'win32' ? {} : { downloadURL: release.url, sha256: release.sha256 }) }\n        : { status: 'current' };");
+          if (!fs.readFileSync('src/main.cjs','utf8').includes("status: error?.code === 'ARYEL_RELEASE_UNVERIFIED'")) {
+            change('src/main.cjs', "    } catch {\n      return { status: 'error' };\n    }\n  }\n\n  async installUpdate",
+              "    } catch (error) {\n      return { status: process.platform !== 'win32' && error?.code === 'ARYEL_RELEASE_UNVERIFIED' ? 'unverified' : 'error' };\n    }\n  }\n\n  async installUpdate");
+          }
           change('src/ui/chrome.js', "button('İndirme sayfasını aç', 'external',\n            () => visit('https://aryel-browser.mertandoruk2947.chatgpt.site/indir/', true), 'primary-button')",
            "button('Paketi indir', 'download',\n            () => visit(result.downloadURL, true), 'primary-button'),\n            node('code', 'field-label', 'SHA-256: ' + result.sha256)");
+          if (fs.readFileSync('src/ui/chrome.js','utf8').includes('ancak Windows yükleyicisi doğrulanamadı')) {
           change('src/ui/chrome.js', "'Yeni sürüm listeleniyor, ancak Windows yükleyicisi doğrulanamadı.'",
            "(state.windows ? 'Yeni sürüm listeleniyor, ancak Windows yükleyicisi doğrulanamadı.'\n            : 'Bu sistem için doğrulanmış bir paket bulunamadı.')");
+          } else {
+            change('src/ui/chrome.js', "status.textContent = result?.status === 'current' ? 'Aryel güncel.' : 'Güncelleme kanalı şu anda denetlenemedi.';",
+              "status.textContent = result?.status === 'current' ? 'Aryel güncel.'\n          : (!state.windows && result?.status === 'unverified') ? 'Bu sistem için doğrulanmış bir paket bulunamadı.'\n          : 'Güncelleme kanalı şu anda denetlenemedi.';");
+          }
           change('scripts/package-macos.cjs', 'const [electronZip, appArchive, destination, rcodesign] = process.argv.slice(2);',
            "const [electronZip, appArchive, destination, rcodesign, architecture = 'arm64'] = process.argv.slice(2);\n  assert.ok(['arm64','x64'].includes(architecture), 'known macOS target');");
           change('scripts/package-macos.cjs', "assert.equal(header.readUInt32LE(4), 0x0100000c, 'Apple Silicon ARM64');",
