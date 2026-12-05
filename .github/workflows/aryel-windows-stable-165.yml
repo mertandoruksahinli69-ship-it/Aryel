@@ -30,15 +30,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:GITHUB_REPOSITORY -ne $env:GH_REPO) { throw 'Unexpected repository' }
-          $run = $null
-          for ($i=0; $i -lt 60; $i++) {
-            $reply = gh api "repos/$env:GH_REPO/actions/workflows/aryel-windows-165.yml/runs?head_sha=$env:CANDIDATE_SHA&event=push"
-            if ($LASTEXITCODE -ne 0) { throw 'Candidate lookup failed' }
-            $run = ($reply | ConvertFrom-Json).workflow_runs | Where-Object { $_.head_sha -eq $env:CANDIDATE_SHA -and $_.head_branch -eq 'ci/aryel-windows-1.6.5' } | Select-Object -First 1
-            if ($run -and $run.status -eq 'completed') { break }
-            Start-Sleep -Seconds 15
-          }
-          if (-not $run -or $run.conclusion -ne 'success') { throw "Candidate did not pass: $($run.conclusion)" }
+          Write-Host 'Verify pinned Windows candidate run'
+          $json = gh api "repos/$env:GH_REPO/actions/runs/47503298540"
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate lookup failed' }
+          $run = $json | ConvertFrom-Json
+          if ($run.id -ne 47503298540 -or $run.head_sha -ne $env:CANDIDATE_SHA -or $run.head_branch -ne 'ci/aryel-windows-1.6.5' -or $run.event -ne 'push' -or $run.conclusion -ne 'success') { throw 'Pinned candidate provenance mismatch' }
+          Write-Host 'Download and verify candidate artifact'
           $artifact = Join-Path $env:RUNNER_TEMP 'aryel-165-verified'
           gh run download $run.id --name 'Aryel-1.6.5-Windows-candidate' --dir $artifact
           if ($LASTEXITCODE -ne 0) { throw 'Could not retrieve candidate' }
@@ -53,7 +50,9 @@ jobs:
             if (-not ((Get-Content -LiteralPath $shaFile) -ccontains $line)) { throw "Asset digest mismatch: $f" }
           }
           $old = Join-Path $env:RUNNER_TEMP 'Aryel-Setup-1.6.4-x64.exe'
-          Invoke-WebRequest 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.4/Aryel-Setup-1.6.4-x64.exe' -OutFile $old
+          Write-Host 'Download official 1.6.4 Windows installer'
+          curl.exe --fail --location --connect-timeout 15 --max-time 120 --retry 2 --retry-max-time 150 --silent --show-error --output $old 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.4/Aryel-Setup-1.6.4-x64.exe'
+          if ($LASTEXITCODE -ne 0) { throw '1.6.4 installer download failed' }
           if ((Get-FileHash $old).Hash -ne 'B2A59637FB935D4E2A9A4E6BEE253022CA4A151EC99B392629347E5FC1E70EC7') { throw 'Stable installer digest mismatch' }
           $unpacked = Join-Path $env:RUNNER_TEMP 'aryel-165-source'
           Expand-Archive -LiteralPath $source -DestinationPath $unpacked
@@ -61,8 +60,22 @@ jobs:
           $installDir = Join-Path $env:RUNNER_TEMP 'Aryel 165 Upgrade'
           $profile = Join-Path $env:RUNNER_TEMP 'Aryel 165 Upgrade Profile'
           New-Item -ItemType Directory -Path $profile | Out-Null
-          $argsList = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $installDir + '"'))
+          function Install-Fixture([string]$package, [string]$version) {
+            Write-Host "Run installer $version"
+            $log = Join-Path $env:RUNNER_TEMP "aryel-setup-$version.log"
+            $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/DIR="' + $installDir + '"'),('/LOG="' + $log + '"'))
+            $proc = Start-Process -FilePath $package -ArgumentList $arguments -PassThru
+            try {
+              if (-not $proc.WaitForExit(180000)) { throw "Installer $version timed out" }
+              if ($proc.ExitCode -ne 0) { throw "Installer $version failed: $($proc.ExitCode)" }
+            } finally {
+              if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 18 | Write-Host }
+              if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue }
+            }
+            Write-Host "Installer $version passed"
+          }
           function Start-Fixture([string]$version) {
+            Write-Host "Open and close Aryel $version"
             $binary = Join-Path $installDir 'Aryel.exe'
             if ((Get-Item $binary).VersionInfo.ProductVersion -notlike "$version*") { throw "Wrong version $version" }
             $before = $env:LOCALAPPDATA
@@ -80,12 +93,13 @@ jobs:
               if (-not $proc.CloseMainWindow() -or -not $proc.WaitForExit(15000)) { throw "Aryel $version did not close normally" }
             } finally { if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -ErrorAction SilentlyContinue } }
           }
-          if ((Start-Process $old -ArgumentList $argsList -Wait -PassThru).ExitCode -ne 0) { throw '1.6.4 installation failed' }
+          Install-Fixture $old '1.6.4'
           node $fixture seed $profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Start-Fixture '1.6.4'
-          if ((Start-Process $installer -ArgumentList $argsList -Wait -PassThru).ExitCode -ne 0) { throw '1.6.5 upgrade failed' }
+          Install-Fixture $installer '1.6.5'
           Start-Fixture '1.6.5'
+          Write-Host 'Validate preservation of bookmarks and settings'
           node $fixture verify $profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "run=$($run.id)" >> $env:GITHUB_OUTPUT
