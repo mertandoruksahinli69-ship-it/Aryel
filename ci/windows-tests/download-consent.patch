@@ -1,0 +1,595 @@
+--- a/src/session.cjs
++++ b/src/session.cjs
+@@ -4,7 +4,7 @@
+ const fsp = require('node:fs/promises');
+ const path = require('node:path');
+ const { randomUUID } = require('node:crypto');
+-const { app, dialog, shell } = require('electron');
++const { app, dialog, nativeTheme, shell } = require('electron');
+ const {
+   MAX_DOWNLOADS, PERMISSIONS, RISKY_FILE, text, webUrl, downloadName, availableDownloadPath
+ } = require('./core.cjs');
+@@ -36,6 +36,7 @@
+     this.nativeExtensions = new AryelExtensions(owner);
+     this.downloads = new Map();
+     this.reservedPaths = new Set();
++    this.pendingDownload = null;
+     this.permissionDialogs = new Set();
+     this.onDownload = this.onDownload.bind(this);
+     session.on('will-download', this.onDownload);
+@@ -121,74 +122,171 @@
+   onDownload(event, item, contents) {
+     const { owner } = this;
+     const tab = owner.tabs.find(entry => entry.view?.webContents === contents);
+-    if (!tab || owner.win.isDestroyed()) {
++    if (!tab || owner.closed || owner.win.isDestroyed() || !owner.isForeground(contents) || this.pendingDownload) {
+       event.preventDefault();
+       return;
+     }
+ 
+     const name = downloadName(item.getFilename());
++    let staging;
++    try {
++      // Electron selects a target immediately after will-download. Hold the original
++      // DownloadItem (including authenticated, POST and blob downloads) instead of
++      // replaying it. Chromium may buffer initial bytes or allocate a private partial
++      // file; no destination file is created and transfer stays paused until approval.
++      staging = fs.mkdtempSync(path.join(app.getPath('temp'), 'aryel-download-'));
++      item.setSavePath(path.join(staging, 'payload'));
++      item.pause();
++    } catch {
++      event.preventDefault();
++      if (staging) { try { fs.rmSync(staging, { recursive: true, force: true }); } catch {} }
++      owner.notify('İndirme beklemeye alınamadı.');
++      return;
++    }
++
++    const gate = {
++      item, tab, contents, name, staging, page: contents.getURL(), url: webUrl(item.getURL())?.href || '', received: 0,
++      total: Math.max(0, item.getTotalBytes()), done: null, record: null, target: '', rejected: false, finishing: false
++    };
++    this.pendingDownload = gate;
++    item.on('updated', (_event, state) => {
++      if (!gate.record || owner.win.isDestroyed()) return;
++      const { record } = gate;
++      record.received = Math.max(0, item.getReceivedBytes());
++      record.total = Math.max(0, item.getTotalBytes());
++      record.status = state === 'interrupted' ? 'interrupted' : item.isPaused() ? 'paused' : 'progress';
++      owner.changed('downloads');
++    });
++    item.once('done', (_event, state) => {
++      gate.done = state;
++      gate.received = Math.max(0, item.getReceivedBytes());
++      gate.total = Math.max(0, item.getTotalBytes());
++      if (gate.record) void this.finishDownload(gate);
++      else if (state !== 'completed' || gate.rejected) this.rejectDownload(gate);
++    });
++    void this.confirmDownload(gate).catch(() => {
++      this.rejectDownload(gate);
++      if (!owner.win.isDestroyed()) owner.notify('İndirme hazırlanamadı.');
++    });
++  }
++
++  rejectDownload(gate) {
++    if (gate.rejected) return;
++    gate.rejected = true;
++    if (this.pendingDownload === gate) this.pendingDownload = null;
++    gate.prompt?.cancel();
++    try { if (gate.done === null) gate.item.cancel(); } catch { /* Item already gone. */ }
++    void this.discardStaged(gate);
++  }
++
++  discardStaged(gate) {
++    return fsp.rm(gate.staging, { recursive: true, force: true, maxRetries: 8, retryDelay: 120 }).catch(() => {});
++  }
++
++  async confirmDownload(gate) {
++    const { owner } = this;
++    const { tab, contents, item, name } = gate;
++    const settings = owner.state.settings;
++    const host = owner.tabWindow(tab);
++    const originalSite = webUrl(gate.page)?.origin;
++    const fileSite = webUrl(gate.url)?.origin;
++    let source = originalSite || fileSite || 'Bu sekme';
++    if (originalSite && fileSite && originalSite !== fileSite) source += ' → ' + fileSite;
++    const valid = () => !gate.rejected && this.pendingDownload === gate && !owner.closed && !owner.win.isDestroyed()
++      && !host.isDestroyed() && owner.tabWindow(tab) === host && !contents.isDestroyed()
++      && owner.isForeground(contents) && contents.getURL() === gate.page;
++    if (!valid() || !host.isFocused()) return this.rejectDownload(gate);
++    gate.prompt = require('./download-prompt.cjs').openDownloadPrompt(host, owner.manager.chromeSession, {
++      name, source, size: gate.total > 0 ? new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 1 })
++        .format(gate.total < 1024 ? gate.total : gate.total < 1048576 ? gate.total / 1024 : gate.total / 1048576)
++        + (gate.total < 1024 ? ' B' : gate.total < 1048576 ? ' KB' : ' MB') : '',
++      light: settings.theme === 'light' || settings.theme === 'system' && !nativeTheme.shouldUseDarkColors,
++      motion: settings.motion
++    });
++    if (!await gate.prompt.result || !valid()) return this.rejectDownload(gate);
++
++    const directory = settings.downloadPath || app.getPath('downloads');
++    if (!path.isAbsolute(directory)) throw new Error('Invalid download folder');
++    let target;
++    if (settings.askDownload) {
++      const result = await dialog.showSaveDialog(host, {
++        title: 'Dosyayı kaydet', defaultPath: path.join(directory, name),
++        buttonLabel: 'Kaydet', properties: ['showOverwriteConfirmation', 'createDirectory']
++      });
++      if (result.canceled || !path.isAbsolute(result.filePath || '') || !valid()) return this.rejectDownload(gate);
++      target = result.filePath;
++      if (this.reservedPaths.has(this.pathKey(target))) throw new Error('Reserved download target');
++      gate.overwrite = true;
++    } else {
++      fs.mkdirSync(directory, { recursive: true });
++      target = availableDownloadPath(directory, name, value => (
++        this.reservedPaths.has(this.pathKey(value)) || fs.existsSync(value)
++      ));
++    }
++    if (!valid()) return this.rejectDownload(gate);
+     const record = {
+-      id: randomUUID(), name, path: '', url: webUrl(item.getURL())?.href || '',
+-      at: Date.now(), received: 0, total: Math.max(0, item.getTotalBytes()), status: 'progress'
++      id: randomUUID(), name, path: '', url: gate.url,
++      at: Date.now(), received: gate.received, total: gate.total, status: 'progress'
+     };
++    this.reservedPaths.add(this.pathKey(target));
++    this.pendingDownload = null;
++    gate.target = target;
++    gate.record = record;
++    this.downloads.set(record.id, gate);
+     owner.state.downloads.unshift(record);
+     if (owner.state.downloads.length > MAX_DOWNLOADS) {
+       const older = owner.state.downloads.findLastIndex(entry => entry.status !== 'progress' && entry.status !== 'paused');
+       if (older !== -1) owner.state.downloads.splice(older, 1);
+     }
+-
+-    const directory = owner.state.settings.downloadPath || app.getPath('downloads');
+-    try {
+-      if (!path.isAbsolute(directory)) throw new Error('Invalid download folder');
+-      if (owner.state.settings.askDownload) {
+-        item.setSaveDialogOptions({
+-          title: 'Dosyayı kaydet', defaultPath: path.join(directory, name),
+-          buttonLabel: 'Kaydet', properties: ['showOverwriteConfirmation', 'createDirectory']
+-        });
+-      } else {
+-        fs.mkdirSync(directory, { recursive: true });
+-        record.path = availableDownloadPath(directory, name, value => (
+-          this.reservedPaths.has(this.pathKey(value)) || fs.existsSync(value)
+-        ));
+-        this.reservedPaths.add(this.pathKey(record.path));
+-        item.setSavePath(record.path);
+-      }
+-    } catch {
+-      if (record.path) this.reservedPaths.delete(this.pathKey(record.path));
+-      event.preventDefault();
+-      record.status = 'interrupted';
+-      owner.notify('İndirme klasörüne erişilemiyor.');
+-      owner.changed('downloads', true);
+-      return;
+-    }
+-
+-    this.downloads.set(record.id, { item, tab, record });
+     owner.changed('downloads', true);
+     owner.notify('İndirme yöneticisine eklendi.');
+-    item.on('updated', (_event, state) => {
+-      if (owner.win.isDestroyed()) return;
+-      record.received = Math.max(0, item.getReceivedBytes());
+-      record.total = Math.max(0, item.getTotalBytes());
+-      record.status = state === 'interrupted' ? 'interrupted' : item.isPaused() ? 'paused' : 'progress';
+-      owner.changed('downloads');
+-    });
+-    item.once('done', async (_event, state) => {
++    if (gate.done !== null) void this.finishDownload(gate);
++    else {
++      try { item.resume(); }
++      catch { gate.done = 'interrupted'; void this.finishDownload(gate); }
++    }
++  }
++
++  async finishDownload(gate) {
++    if (gate.finishing) return;
++    gate.finishing = true;
++    const { owner } = this;
++    const { record, target } = gate;
++    let state = gate.done;
++    record.received = gate.received;
++    record.total = gate.total;
++    try {
++      if (state === 'completed' && !owner.closed) {
++        const from = path.join(gate.staging, 'payload');
++        if (gate.overwrite) {
++          // Copy to a sibling staging area, then replace only the explicitly chosen
++          // file. Never follow an existing target symlink or truncate it in place.
++          const copyDir = await fsp.mkdtemp(path.join(path.dirname(target), '.aryel-save-'));
++          try {
++            await fsp.copyFile(from, path.join(copyDir, 'payload'), fs.constants.COPYFILE_EXCL);
++            await fsp.rename(path.join(copyDir, 'payload'), target);
++          } finally { await fsp.rm(copyDir, { force: true, recursive: true }).catch(() => {}); }
++        } else {
++          await fsp.copyFile(from, target, fs.constants.COPYFILE_EXCL);
++        }
++        record.path = target;
++        record.name = path.basename(target);
++        if (process.platform === 'win32') {
++          await fsp.writeFile(target + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n', { flag: 'wx' }).catch(() => {});
++        }
++      } else if (state === 'completed') state = 'cancelled';
++    } catch {
++      state = 'interrupted';
++    } finally {
++      await this.discardStaged(gate);
+       this.downloads.delete(record.id);
+-      if (record.path) this.reservedPaths.delete(this.pathKey(record.path));
+-      record.received = Math.max(0, item.getReceivedBytes());
+-      record.total = Math.max(0, item.getTotalBytes());
+-      record.path = state === 'completed' ? item.getSavePath() : '';
+-      record.name = record.path ? path.basename(record.path) : name;
+-      record.status = ['completed', 'cancelled'].includes(state) ? state : 'interrupted';
+-      if (record.path && process.platform === 'win32') {
+-        // Keep any existing Chromium mark. Where supported, mark otherwise unmarked Internet downloads.
+-        await fsp.writeFile(record.path + ':Zone.Identifier', '[ZoneTransfer]\r\nZoneId=3\r\n', { flag: 'wx' }).catch(() => {});
+-      }
+-      if (owner.win.isDestroyed()) return;
+-      owner.changed('downloads', true);
+-      if (state === 'completed') owner.notify(record.name + ' indirildi.');
+-      if (state === 'interrupted') owner.notify('İndirme tamamlanamadı.');
+-    });
++      this.reservedPaths.delete(this.pathKey(target));
++    }
++    record.status = ['completed', 'cancelled'].includes(state) ? state : 'interrupted';
++    if (owner.win.isDestroyed()) return;
++    owner.changed('downloads', true);
++    if (state === 'completed') owner.notify(record.name + ' indirildi.');
++    if (state === 'interrupted') owner.notify('İndirme tamamlanamadı.');
+   }
+ 
+   async downloadAction(id, action) {
+@@ -236,7 +334,10 @@
+     this.session.removeListener('will-download', this.onDownload);
+     if (!this.owner.isPrivate) this.session.cookies.removeListener('changed', this.onCookieChanged);
+     clearTimeout(this.cookieTimer);
+-    for (const { item } of this.downloads.values()) item.cancel();
++    if (this.pendingDownload) this.rejectDownload(this.pendingDownload);
++    for (const { item, done } of this.downloads.values()) {
++      try { if (done === null) item.cancel(); } catch { /* Item already gone. */ }
++    }
+     this.downloads.clear();
+     this.session.setPermissionRequestHandler(null);
+     this.session.setPermissionCheckHandler(null);
+--- a/src/main.cjs
++++ b/src/main.cjs
+@@ -41,6 +41,9 @@
+   '/context.html': 'text/html; charset=utf-8',
+   '/context.css': 'text/css; charset=utf-8',
+   '/context.js': 'text/javascript; charset=utf-8',
++  '/download-prompt.html': 'text/html; charset=utf-8',
++  '/download-prompt.js': 'text/javascript; charset=utf-8',
++  '/download-prompt.css': 'text/css; charset=utf-8',
+   '/address-popup.html': 'text/html; charset=utf-8',
+   '/address-popup.js': 'text/javascript; charset=utf-8',
+   '/address-suggestions.js': 'text/javascript; charset=utf-8',
+--- /dev/null
++++ b/src/download-prompt.cjs
+@@ -0,0 +1,82 @@
++'use strict';
++
++const { BrowserWindow, ipcMain, screen } = require('electron');
++const path = require('node:path');
++const URL = 'aryel://chrome/download-prompt.html';
++const prompts = new Map();
++
++ipcMain.handle('aryel:download-prompt', (event, action) => {
++  const p = prompts.get(event.sender.id);
++  if (!p || event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== URL) return null;
++  if (action === 'details') return p.details;
++  if (action === 'ready') {
++    if (!p.window.isDestroyed() && !p.parent.isDestroyed()) p.window.show();
++    return null;
++  }
++  if (action === 'allow' && p.window.isVisible() && p.window.isFocused()) p.finish(true);
++  if (action === 'deny') p.finish(false);
++  return null;
++});
++
++function openDownloadPrompt(parent, session, details) {
++  if (parent.isDestroyed()) return { result: Promise.resolve(false), cancel() {} };
++  const bounds = parent.getContentBounds();
++  const work = screen.getDisplayMatching(bounds).workArea;
++  const width = Math.min(434, work.width - 24);
++  const height = Math.min(250, work.height - 24);
++  const box = () => {
++    const p = parent.getContentBounds();
++    return {
++      x: Math.max(work.x + 4, Math.min(work.x + work.width - width - 4, p.x + Math.floor((p.width - width) / 2))),
++      y: Math.max(work.y + 4, Math.min(work.y + work.height - height - 4, p.y + 85)),
++      width, height
++    };
++  };
++  const window = new BrowserWindow({
++    parent, ...box(), show: false, frame: false, transparent: true, resizable: false, skipTaskbar: true,
++    fullscreenable: false, maximizable: false, minimizable: false, hasShadow: false,
++    webPreferences: { session, sandbox: true, nodeIntegration: false, contextIsolation: true, devTools: false,
++      preload: path.join(__dirname, 'download-prompt-preload.cjs') }
++  });
++  if (process.platform !== 'darwin') window.setMenu(null);
++  const id = window.webContents.id;
++  let settle;
++  const result = new Promise(resolve => { settle = resolve; });
++  let done = false;
++  let timer;
++  const reposition = () => { if (!parent.isDestroyed() && !window.isDestroyed()) window.setBounds(box()); };
++  const finish = allowed => {
++    if (done) return;
++    done = true;
++    clearTimeout(timer);
++    prompts.delete(id);
++    parent.removeListener('move', reposition);
++    parent.removeListener('resize', reposition);
++    parent.removeListener('closed', cancel);
++    if (!window.isDestroyed()) window.destroy();
++    settle(allowed);
++  };
++  const cancel = () => finish(false);
++  prompts.set(id, { window, parent, details, finish });
++  timer = setTimeout(cancel, 35000);
++  timer.unref();
++  parent.on('move', reposition);
++  parent.on('resize', reposition);
++  parent.once('closed', cancel);
++  window.once('closed', cancel);
++  let focused = false;
++  window.on('focus', () => { focused = true; });
++  window.on('blur', () => { if (focused) cancel(); });
++  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
++  for (const event of ['will-navigate', 'will-frame-navigate', 'will-attach-webview']) {
++    window.webContents.on(event, e => e.preventDefault());
++  }
++  window.webContents.on('render-process-gone', cancel);
++  window.webContents.on('before-input-event', (event, input) => {
++    if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); cancel(); }
++  });
++  window.loadURL(URL).catch(cancel);
++  return { result, cancel };
++}
++
++module.exports = { openDownloadPrompt };
+--- /dev/null
++++ b/src/download-prompt-preload.cjs
+@@ -0,0 +1,7 @@
++'use strict';
++const { contextBridge, ipcRenderer } = require('electron');
++const ask = selected => ipcRenderer.invoke('aryel:download-prompt', selected);
++contextBridge.exposeInMainWorld('downloadPrompt', Object.freeze({
++  details: () => ask('details'), ready: () => ask('ready'),
++  allow: () => ask('allow'), deny: () => ask('deny')
++}));
+--- /dev/null
++++ b/src/ui/download-prompt.html
+@@ -0,0 +1,20 @@
++<!doctype html>
++<html lang="tr">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<title>Dosya indirme izni — Aryel</title>
++<link rel="stylesheet" href="download-prompt.css">
++<script defer src="download-prompt.js"></script>
++</head>
++<body>
++<main role="dialog" aria-labelledby="title" aria-describedby="summary">
++  <div class="mast"><span class="mark" aria-hidden="true">
++    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>
++  </span><div><div class="eyebrow">ARYEL · DOSYA İNDİRME</div><h1 id="title">Cihazına kaydedilsin mi?</h1></div></div>
++  <p id="summary">Bu site cihazına bir dosya indirmek istiyor.</p>
++  <div class="file"><strong id="filename" dir="auto"></strong><span id="source" dir="ltr"></span></div>
++  <footer><button type="button" id="deny">Vazgeç</button><button type="button" id="allow">İndir</button></footer>
++</main>
++</body>
++</html>
+--- /dev/null
++++ b/src/ui/download-prompt.js
+@@ -0,0 +1,20 @@
++'use strict';
++const byId = id => document.getElementById(id);
++const invoke = decision => {
++  byId('deny').disabled = true;
++  byId('allow').disabled = true;
++  window.downloadPrompt[decision]().catch(() => {});
++};
++byId('deny').addEventListener('click', () => invoke('deny'));
++byId('allow').addEventListener('click', () => invoke('allow'));
++window.downloadPrompt.details().then(async data => {
++  if (!data) return;
++  document.documentElement.dataset.theme = data.light ? 'light' : 'dark';
++  document.documentElement.dataset.motion = data.motion || 'system';
++  byId('filename').textContent = data.name;
++  byId('filename').title = data.name;
++  byId('source').textContent = data.source + (data.size ? ' · ' + data.size : '');
++  byId('source').title = data.source;
++  await window.downloadPrompt.ready();
++  byId('deny').focus();
++}).catch(() => {});
+--- /dev/null
++++ b/src/ui/download-prompt.css
+@@ -0,0 +1,11 @@
++*{box-sizing:border-box}
++:root{color-scheme:dark;--pane:rgb(20 20 20 / .93);--ink:#f5f5f5;--muted:#b9b9b9;--line:rgb(255 255 255 / .16);--plate:rgb(255 255 255 / .055);--action:#f1f1f1;--on-action:#202020}
++:root[data-theme=light]{color-scheme:light;--pane:rgb(246 246 246 / .95);--ink:#202020;--muted:#4d4d4d;--line:rgb(0 0 0 / .17);--plate:rgb(0 0 0 / .05);--action:#202020;--on-action:#fff}
++body{margin:0;padding:3px;background:transparent;font:13px/1.35 "Segoe UI",system-ui,sans-serif;color:var(--ink)}
++main{min-height:225px;padding:16px 19px 14px;max-height:calc(100vh - 6px);overflow:auto;border:1px solid var(--line);border-radius:17px;background:var(--pane);backdrop-filter:blur(20px)}
++.mast{display:flex;gap:11px;align-items:center}.mark{background:var(--plate);border:1px solid var(--line);border-radius:10px;display:grid;place-items:center;width:38px;height:38px;flex:none}.mark svg{width:22px;height:22px}
++.eyebrow{font-size:9px;letter-spacing:.065em;font-weight:650;color:var(--muted)}h1{margin:2px 0 0;font-size:19px;line-height:1.25}p{margin:10px 0 8px;color:var(--muted)}
++.file{padding:7px 10px;border-radius:8px;background:var(--plate);border:1px solid var(--line);display:grid;gap:2px}.file>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.file span{color:var(--muted);font-size:11px}
++footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}button{font:inherit;font-weight:600;border:1px solid var(--line);border-radius:7px;padding:6px 16px;min-height:33px;background:var(--plate);color:var(--ink)}#allow{background:var(--action);color:var(--on-action);border-color:transparent}button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}button:hover{filter:brightness(1.12)}
++@media (prefers-reduced-motion:no-preference){main{animation:show .17s ease-out both}@keyframes show{from{opacity:.75;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}}
++:root[data-motion=reduced] main{animation:none}
+--- /dev/null
++++ b/test/download-consent.test.cjs
+@@ -0,0 +1,124 @@
++'use strict';
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const fsp = require('node:fs/promises');
++const path = require('node:path');
++const os = require('node:os');
++const { EventEmitter } = require('node:events');
++const { createRequire } = require('node:module');
++const vm = require('node:vm');
++const { setTimeout: sleep } = require('node:timers/promises');
++
++async function ready(guard) {
++  for (let i = 0; i < 100; i++) {
++    if (await guard()) return;
++    await sleep(12);
++  }
++  assert.fail('Timed out waiting for the local fixture');
++}
++
++async function fixture(t, settings = {}) {
++  const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'aryel-consent-test-'));
++  t.after(async () => { await fsp.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
++  const destination = path.join(root, 'Downloads');
++  const window = { isDestroyed: () => false, isFocused: () => true };
++  const contents = { location: 'https://example.test/watch?private=hide', getURL() { return this.location; }, isDestroyed: () => false };
++  const tab = { view: { webContents: contents } };
++  const seen = [];
++  const messages = [];
++  const owner = {
++    tabs: [tab], win: window, isForeground: () => true, tabWindow: () => window, manager: { chromeSession: {} },
++    state: { settings: { askDownload: false, downloadPath: destination, ...settings }, downloads: [] },
++    changed() {}, notify: line => messages.push(line)
++  };
++  fs.mkdirSync(destination);
++  const source = path.join(__dirname, '..', 'src', 'session.cjs');
++  const moduleStub = { exports: {} };
++  const real = createRequire(source);
++  const picker = { calls: 0, result: { canceled: true } };
++  vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
++    module: moduleStub,
++    process,
++    require(id) {
++      if (id === 'electron') return {
++        app: { getPath: name => name === 'temp' ? root : destination }, nativeTheme: {},
++        dialog: { showSaveDialog: async () => { picker.calls++; return picker.result; } }
++      };
++      if (id === './download-prompt.cjs') return { openDownloadPrompt: (_p, _s, info) => {
++        let decide; const result = new Promise(resolve => { decide = resolve; });
++        seen.push({ info, decide });
++        return { result, cancel: () => decide(false) };
++      } };
++      if (id === './aryel-extensions.cjs') return {};
++      return real(id);
++    }
++  }, { filename: source });
++  const session = Object.assign(Object.create(moduleStub.exports.SiteSession.prototype), {
++    owner, downloads: new Map(), reservedPaths: new Set(), pendingDownload: null
++  });
++  class Download extends EventEmitter {
++    constructor(url = 'https://cdn.example.test/item?token=hide') { super(); this.url = url; }
++    getFilename() { return 'fixture.txt'; }
++    getURL() { return this.url; }
++    getTotalBytes() { return 4; }
++    getReceivedBytes() { return this.received || 0; }
++    isPaused() { return this.paused; }
++    setSavePath(path) { this.target = path; }
++    pause() { this.paused = true; }
++    resume() {
++      this.paused = false; this.resumed = true;
++      fs.writeFileSync(this.target, 'data');
++      this.received = 4;
++      this.emit('done', {}, 'completed');
++    }
++    cancel() { this.cancelled = true; this.emit('done', {}, 'cancelled'); }
++  }
++  const start = () => {
++    const download = new Download();
++    const event = { preventDefault() { this.prevented = true; } };
++    session.onDownload(event, download, contents);
++    return { download, event };
++  };
++  return { root, destination, session, owner, contents, seen, start, messages, picker };
++}
++test('pre-approval downloads pause; reject gates additional requests and leaves no destination/history', async t => {
++  const f = await fixture(t);
++  const { download } = f.start();
++  assert.equal(download.paused, true);
++  assert.equal(download.resumed, undefined);
++  assert.deepEqual(fs.readdirSync(f.destination), []);
++  assert.equal(f.owner.state.downloads.length, 0);
++  assert.equal(f.seen[0].info.source, 'https://example.test → https://cdn.example.test');
++  assert.ok(f.start().event.prevented);
++  f.seen[0].decide(false);
++  await ready(() => !fs.existsSync(path.dirname(download.target)));
++  assert.ok(download.cancelled);
++  assert.deepEqual(fs.readdirSync(f.destination), []);
++  assert.equal(f.owner.state.downloads.length, 0);
++});
++test('consent resumes the same item, commits the exact bytes and removes staging', async t => {
++  const f = await fixture(t);
++  const { download } = f.start();
++  f.seen[0].decide(true);
++  await ready(() => f.owner.state.downloads[0]?.status === 'completed');
++  assert.ok(download.resumed);
++  assert.equal(fs.readFileSync(path.join(f.destination, 'fixture.txt'), 'utf8'), 'data');
++  assert.equal(fs.existsSync(path.dirname(download.target)), false);
++  assert.equal(f.session.downloads.size, 0);
++});
++test('navigation before consent cancels, while configured Save As requires consent first', async t => {
++  const f = await fixture(t, { askDownload: true });
++  const { download } = f.start();
++  assert.equal(f.picker.calls, 0);
++  f.contents.location = 'https://example.test/changed';
++  f.seen[0].decide(true);
++  await ready(() => download.cancelled);
++  assert.equal(f.picker.calls, 0);
++  const second = f.start().download;
++  assert.equal(f.picker.calls, 0);
++  f.seen[1].decide(true);
++  await ready(() => second.cancelled);
++  assert.equal(f.picker.calls, 1);
++  assert.deepEqual(fs.readdirSync(f.destination), []);
++});
+--- a/test/desktop.cjs
++++ b/test/desktop.cjs
+@@ -694,20 +694,39 @@
+     await page.locator('#close-panel').click();
+     checked('bookmarks and edits, local suggestions, history search, date filter and removal');
+ 
+-    await clickFixture(first, '#file');
++    const downloadPrompt = async selector => {
++      const pending = browser.waitForEvent('window', { timeout });
++      await clickFixture(first, selector);
++      const prompt = await pending;
++      await prompt.getByRole('heading', { name: 'Cihazına kaydedilsin mi?' }).waitFor();
++      return prompt;
++    };
++    const declined = await downloadPrompt('#file');
++    assert.deepEqual(await fs.readdir(downloads), []);
++    assert.equal((await command(page, 'library.list', { section: 'downloads' })).entries.length, 0);
++    await declined.getByRole('button', { name: 'Vazgeç' }).click();
++    await until(() => declined.isClosed(), 'denied download popup closes');
++    assert.deepEqual(await fs.readdir(downloads), []);
++
++    const accepted = await downloadPrompt('#file');
++    assert.equal(await accepted.locator('#filename').textContent(), 'fixture.txt');
++    assert.equal(await accepted.locator('#source').textContent().then(x => x.startsWith(origin)), true);
++    assert.deepEqual(await fs.readdir(downloads), []);
++    await accepted.getByRole('button', { name: 'İndir', exact: true }).click();
+     await page.locator('#downloads-button').click();
+     await page.locator('#panel-body').getByText('fixture.txt', { exact: true }).waitFor();
+     await until(async () => (await command(page, 'library.list', { section: 'downloads' })).entries[0]?.status === 'completed', 'completed download');
+     assert.equal(await fs.readFile(path.join(downloads, 'fixture.txt'), 'utf8'), payload);
+     await page.locator('#close-panel').click();
+-    await clickFixture(first, '#slow');
++    const slow = await downloadPrompt('#slow');
++    await slow.getByRole('button', { name: 'İndir', exact: true }).click();
+     await page.locator('#downloads-button').click();
+     await page.locator('#panel-body').getByRole('button', { name: 'İndirmeyi iptal et' }).waitFor();
+     await until(async () => (await command(page, 'library.list', { section: 'downloads' })).entries[0]?.received > 0, 'bytes in progress');
+     await page.locator('#panel-body').getByRole('button', { name: 'İndirmeyi iptal et' }).click();
+     await until(async () => (await command(page, 'library.list', { section: 'downloads' })).entries[0]?.status === 'cancelled', 'cancelled download');
+     await page.locator('#close-panel').click();
+-    checked('download writes exact file bytes, shows progress and cancels ongoing transfer');
++    checked('acrylic download consent defaults to deny, saves nothing before consent, and preserves normal progress and cancellation');
+ 
+     await page.locator('#menu-button').click();
+     await page.locator('#panel-body').getByRole('button', { name: 'Ayarlar' }).click();

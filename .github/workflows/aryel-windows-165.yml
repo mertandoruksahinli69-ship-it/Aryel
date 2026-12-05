@@ -1,0 +1,176 @@
+name: Aryel Windows 1.6.5 candidate
+on:
+  push:
+    branches: ['ci/aryel-windows-1.6.5']
+    paths: ['.github/workflows/aryel-windows-165.yml', 'ci/aryel-165/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aryel-windows-165
+  cancel-in-progress: false
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Fetch public stable source and verify its SHA-256
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'aryel-source.zip'
+          Invoke-WebRequest 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.4/Aryel-1.6.4-Windows-kaynak.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '0E251230B647523BB8E1A3403A432947F08BB7B70A6BF4E388901CAD683E3CED') { throw 'Source SHA-256 mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath "$env:RUNNER_TEMP/candidate"
+      - name: Apply the 1.6.5 text changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          patchfile="$RUNNER_TEMP/aryel-165.patch"
+          tr -d '\r\n' < "$GITHUB_WORKSPACE/ci/aryel-165/changes.patch.gz.b64" | base64 -d | gzip -dc > "$patchfile"
+          echo "77effc7d28b9752dcc1916349600c795ffd540a59f715f81b731e53a84392040  $patchfile" | sha256sum -c
+          cd "$RUNNER_TEMP/candidate/Aryel-1.6.4"
+          git apply --check --ignore-space-change --whitespace=nowarn "$patchfile"
+          git apply --ignore-space-change --whitespace=nowarn "$patchfile"
+      - name: Build pinned EasyList and EasyPrivacy snapshot
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/candidate/Aryel-1.6.4"
+          npm ci --no-fund --no-audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -p 'require("electron")'
+          if ($LASTEXITCODE -ne 0) {
+            node node_modules/electron/install.js
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $ad = Join-Path $env:RUNNER_TEMP 'aryel-easylist.txt'
+          $privacy = Join-Path $env:RUNNER_TEMP 'aryel-easyprivacy.txt'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/thedoggybrad/easylist-mirror/18fc010cd67695935c5a7a30e74aa11c34a173bb/easylist.txt' -OutFile $ad
+          Invoke-WebRequest 'https://raw.githubusercontent.com/thedoggybrad/easylist-mirror/7f54648172ff9995ec25a66003487e9aef3e674c/easyprivacy.txt' -OutFile $privacy
+          if ((Get-FileHash $privacy).Hash -ne '6383BC16584B5EFE18FE58121D914054C13A981A055DEE4FA31F68915EE05CC2') { throw 'Pinned EasyPrivacy mirror digest mismatch' }
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $text = [IO.File]::ReadAllText($privacy, $utf8)
+          $text = $text.Replace('202612050843','202612050838').Replace('05 Dec 2026 08:43 UTC','05 Dec 2026 08:38 UTC').Replace('71592c368c24a55ac9970f5a8c1a5aba43ee7e17','55835db56c4db32a12a71f0ceeab12db4361879c')
+          [IO.File]::WriteAllText($privacy, $text, $utf8)
+          if ((Get-FileHash $ad).Hash -ne '4C1B5D68FC3650EE65CE2138D6639A50BFC57C4B063F38AEE04EE97C2761CEDC' -or (Get-FileHash $privacy).Hash -ne '39A545F8E9CC52EC3E433B0B1B07EBE3EC8B59E1FB533AD2BC9E83618AE5C6BB') { throw 'Upstream EasyList snapshot changed, refusing to package unverified rules.' }
+          node scripts/build-ad-filters.cjs $ad $privacy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node -e 'const fs=require("fs"), z=require("zlib"), h=require("crypto"); const sum=h.createHash("sha256").update(z.gunzipSync(fs.readFileSync("src/filters/easylist-easyprivacy.bin.gz"))).digest("hex"); if(sum!=="7df1a089df1da20de70f90b9e5a29a77297c9f809071f47660507c0b966b3e65") {console.error(sum); process.exit(1)}'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run unit tests and real Windows Electron regressions
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/candidate/Aryel-1.6.4"
+          npm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:motion
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Wait for the real restored document and feed the page a trusted Windows wheel via Chromium input.
+          $file = 'test/tabs-zoom.desktop.cjs'
+          $fixtureText = [IO.File]::ReadAllText((Resolve-Path $file))
+          $before = '    const chrome = await browser.firstWindow();'
+          if (-not $fixtureText.Contains($before)) { throw 'Tab smoke fixture layout changed' }
+          $after = $before + "`n" + "    await chrome.waitForURL('aryel://chrome/index.html');" + "`n" + "    await chrome.locator('#tabs [role=tab]').first().waitFor();"
+          $fixtureText = $fixtureText.Replace($before,$after)
+          $start = $fixtureText.IndexOf('    const wheel =')
+          $end = $fixtureText.IndexOf('  } finally {', $start)
+          if ($start -lt 0 -or $end -lt 0) { throw 'Could not locate wheel fixture' }
+          $wheel = @'
+              const target = browser.context().pages().find(page => page.url() === base + '/one');
+              assert.ok(target, 'restored page target');
+              await target.locator('main').waitFor();
+              await browser.evaluate(({ webContents }, url) => {
+                const wc = webContents.getAllWebContents().find(item => item.getURL() === url);
+                globalThis.__testZoomRequests = [];
+                wc.ipc.prependListener('aryel:page-wheel-zoom', (_event, step) => globalThis.__testZoomRequests.push(step));
+              }, base + '/one');
+              await target.mouse.move(120, 150);
+              const wheel = async (dy, control) => {
+                if (control) await target.keyboard.down('Control');
+                try { await target.mouse.wheel(0, dy); }
+                finally { if (control) await target.keyboard.up('Control'); }
+              };
+              try {
+                await wheel(-120, true);
+                await until(async () => (await state()).active.zoom === 110, 'Ctrl + wheel up zooms page to 110%');
+                await sleep(200);
+                await wheel(120, true);
+                await until(async () => (await state()).active.zoom === 100, 'Ctrl + wheel down zooms page to 100%');
+                await sleep(200);
+                await wheel(120, false);
+                await sleep(250);
+                assert.equal((await state()).active.zoom, 100);
+                assert.deepEqual(await browser.evaluate(() => globalThis.__testZoomRequests), [10, -10]);
+              } catch (error) {
+                console.error('Wheel diagnostic:', await browser.evaluate(() => globalThis.__testZoomRequests),
+                  'actual zoom:', (await state()).active.zoom);
+                throw error;
+              }
+              console.log('PASS trusted Ctrl + wheel zooms the page without plain-wheel zoom');
+          '@
+          [IO.File]::WriteAllText((Resolve-Path $file), $fixtureText.Substring(0,$start) + $wheel + "`n" + $fixtureText.Substring($end), [Text.UTF8Encoding]::new($false))
+          foreach ($test in 'download-consent.desktop.cjs','tabs-zoom.desktop.cjs','chatgpt-sidebar.desktop.cjs') {
+            node "test/$test"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Compile Windows installer and package exact source
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/candidate/Aryel-1.6.4"
+          npm run dist:win-dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $inno = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $inno)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+            if ((Get-FileHash $setup).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup SHA-256 mismatch' }
+            $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -or -not (Test-Path $inno)) { throw 'Inno Setup installation failed' }
+          }
+          $log = node scripts/compress-installer.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $m = [regex]::Match(($log -join "`n"), 'Inno Setup /DPayloadBytes=(\d+)')
+          if (-not $m.Success) { throw 'Payload byte count missing' }
+          & $inno '/DAppVersion=1.6.5' "/DPayloadBytes=$($m.Groups[1].Value)" 'installer/Aryel.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Get-Item 'release/Aryel-Setup-1.6.5-x64.exe'
+          if ($exe.Length -lt 1MB) { throw 'Installer is incomplete' }
+          $dir = Join-Path $env:RUNNER_TEMP 'Aryel165SandboxedInstall'
+          $profile = Join-Path $env:RUNNER_TEMP 'Aryel165SandboxedProfile'
+          New-Item -Type Directory -Path $profile | Out-Null
+          $install = Start-Process $exe.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $dir + '"') -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw 'New installer failed' }
+          $browser = Join-Path $dir 'Aryel.exe'
+          if ((Get-Item $browser).VersionInfo.ProductVersion -notlike '1.6.5*') { throw 'Installed version mismatch' }
+          $old = $env:LOCALAPPDATA
+          try {
+            $env:LOCALAPPDATA = $profile
+            $app = Start-Process $browser -PassThru
+          } finally { $env:LOCALAPPDATA = $old }
+          try {
+            for ($i = 0; $i -lt 40; $i++) {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited -or $app.MainWindowHandle -ne [IntPtr]::Zero) { break }
+            }
+            if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'Installed window did not open' }
+            if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) { throw 'Installed window did not close normally' }
+          } finally { if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue } }
+          $out = Join-Path $env:RUNNER_TEMP 'aryel-165-artifacts'
+          New-Item -Type Directory -Path $out | Out-Null
+          Copy-Item $exe.FullName $out
+          $stage = Join-Path $env:RUNNER_TEMP 'Aryel-1.6.5'
+          New-Item -Type Directory -Path $stage | Out-Null
+          Copy-Item -Recurse assets,installer,scripts,src,test,package.json,package-lock.json,README.md,RELEASE-1.6.5.md $stage
+          Compress-Archive -Path $stage -DestinationPath (Join-Path $out 'Aryel-1.6.5-Windows-kaynak.zip')
+          Get-ChildItem $out -File | ForEach-Object { (Get-FileHash $_).Hash.ToLower() + '  ' + $_.Name } | Set-Content (Join-Path $out 'SHA256SUMS')
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-1.6.5-Windows-candidate
+          path: ${{ runner.temp }}/aryel-165-artifacts/*
+          if-no-files-found: error
