@@ -243,7 +243,8 @@ jobs:
           cd "srcdir/Aryel-$VER"
           [[ "$(node -p process.arch)" == "$ARCH" ]]
           npm run build:motion
-          node ./node_modules/electron-builder/cli.js --dir --mac "--$ARCH" --publish never -c.mac.identity=null
+          sips -z 512 512 assets/icon.png --out "$RUNNER_TEMP/aryel-512.png"
+          node ./node_modules/electron-builder/cli.js --dir --mac "--$ARCH" --publish never -c.mac.identity=null "-c.mac.icon=$RUNNER_TEMP/aryel-512.png"
           asar="$(find release -path '*/Contents/Resources/app.asar' -print -quit)"
           test -n "$asar"
           electron="$(node -p 'require("electron/package.json").version')"
