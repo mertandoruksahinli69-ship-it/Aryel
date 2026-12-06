@@ -140,7 +140,7 @@ jobs:
           node test/in-place-upgrade.desktop.cjs verify $profile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $asar = Join-Path $target 'resources/app.asar'
-          node -e 'const a=require("node:assert/strict"),f=require("node:fs"),p=require("@electron/asar"); for(const name of ["src/site-navigation.cjs","src/ui/chrome.js"]) a.deepEqual(p.extractFile(process.argv[1],name),f.readFileSync(name));' $asar
+          node -e 'const a=require("node:assert/strict"),f=require("node:fs"),p=require("@electron/asar"),path=require("node:path"); for(const source of ["src/main.cjs","src/site-navigation.cjs","src/ui/chrome.js","src/ui/chrome.css"]) {const name=path.normalize(source); a.deepEqual(p.extractFile(process.argv[1],name),f.readFileSync(name));}' $asar
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item out -ItemType Directory -Force | Out-Null
           Copy-Item $candidate.FullName out
@@ -224,9 +224,16 @@ jobs:
       - name: Record package digest
         shell: bash
         run: |
+          set -euo pipefail
           cd out
-          shasum -a 256 Aryel-* > "SHA256SUMS-${{ matrix.platform }}-$ARCH"
-          shasum -a 256 -c "SHA256SUMS-${{ matrix.platform }}-$ARCH"
+          sums="SHA256SUMS-${{ matrix.platform }}-$ARCH"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 Aryel-* > "$sums"
+            shasum -a 256 -c "$sums"
+          else
+            sha256sum Aryel-* > "$sums"
+            sha256sum -c "$sums"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: Aryel-1.7.0-${{ matrix.platform }}-${{ matrix.arch }}
