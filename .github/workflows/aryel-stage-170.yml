@@ -39,13 +39,15 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/aryel-release"
           cd "$RUNNER_TEMP/aryel-verified"
+          find . -maxdepth 2 -type f -print | sort
           while IFS='|' read -r target name sums; do
             (
               cd "Aryel-1.7.0-$target"
               test -f "$name"
               test "$(wc -l < "$sums")" -eq 1
-              test "$(awk '{print $2}' "$sums")" = "$name"
-              sha256sum -c "$sums"
+              read -r digest listed extra < <(tr -d '\r' < "$sums")
+              [[ "$digest" =~ ^[a-f0-9]{64}$ && "${listed#\*}" == "$name" && -z "$extra" ]]
+              printf '%s  %s\n' "$digest" "$name" | sha256sum -c -
               cp -- "$name" "$RUNNER_TEMP/aryel-release/"
             )
           done <<'ASSETS'
