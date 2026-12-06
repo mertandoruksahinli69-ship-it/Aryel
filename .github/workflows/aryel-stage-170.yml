@@ -1,0 +1,81 @@
+name: Stage verified Aryel 1.7.0 release assets
+on:
+  push:
+    branches: ['stage/aryel-desktop-1.7.0']
+    paths: ['.github/workflows/aryel-stage-170.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERIFIED_RUN: '47692286873'
+      VERIFIED_SHA: 'ced52e5a75e0731491ce77fcb01b21a69d9b2a2f'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify candidate run before staging any release files
+        run: |
+          set -euo pipefail
+          gh run view "$VERIFIED_RUN" --json headSha,status,conclusion,jobs |
+            jq -e --arg sha "$VERIFIED_SHA" '
+              .headSha == $sha and .status == "completed" and .conclusion == "success" and
+              ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
+              ["linux arm64", "linux x64", "macOS arm64", "macOS x64", "source", "windows x64"]
+            '
+          test "$(git rev-parse HEAD^)" = "$VERIFIED_SHA"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ env.VERIFIED_RUN }}
+          path: ${{ runner.temp }}/aryel-verified
+      - name: Check all six artifacts against their recorded digests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aryel-release"
+          cd "$RUNNER_TEMP/aryel-verified"
+          while IFS='|' read -r target name sums; do
+            (
+              cd "Aryel-1.7.0-$target"
+              test -f "$name"
+              test "$(wc -l < "$sums")" -eq 1
+              test "$(awk '{print $2}' "$sums")" = "$name"
+              sha256sum -c "$sums"
+              cp -- "$name" "$RUNNER_TEMP/aryel-release/"
+            )
+          done <<'ASSETS'
+          windows-x64|Aryel-Setup-1.7.0-x64.exe|SHA256SUMS-windows-x64
+          linux-x64|Aryel-1.7.0-linux-x64.deb|SHA256SUMS-linux-x64
+          linux-arm64|Aryel-1.7.0-linux-arm64.deb|SHA256SUMS-linux-arm64
+          macOS-x64|Aryel-1.7.0-macOS-x64.tar.xz|SHA256SUMS-macOS-x64
+          macOS-arm64|Aryel-1.7.0-macOS-arm64.tar.xz|SHA256SUMS-macOS-arm64
+          desktop-source|Aryel-1.7.0-Desktop-kaynak.zip|SHA256SUMS-SOURCE
+          ASSETS
+          cd "$RUNNER_TEMP/aryel-release"
+          sha256sum Aryel-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Upload verified files to a private GitHub release draft
+        run: |
+          set -euo pipefail
+          if gh release view v1.7.0 >/dev/null 2>&1; then
+            echo 'A release already exists at v1.7.0.'
+            exit 1
+          fi
+          cp RELEASE-1.7.0.md "$RUNNER_TEMP/release-notes.md"
+          cat >> "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+
+          Windows x64, Linux x64 ve ARM64, macOS Intel ve Apple Silicon paketlerinin kurulum veya açılış testleri tamamlandı. Windows’ta 1.6.6’dan yükseltme sırasında yer imleri ve ayarlar doğrulandı.
+
+          ChatGPT düğmesi, sitenin yayımladığı denetim kimliğini kullanan bir test sayfasında doğrulandı. Oturum açmadan erişilen canlı yan çubuk ve ana sayfa bağlantısı da sınandı.
+
+          macOS paketlerinde Apple Developer ID imzası ve notarizasyon bulunmuyor.
+
+          Paket ve kaynak arşivi özetleri SHA256SUMS dosyasındadır.
+          NOTES
+          gh release create v1.7.0 "$RUNNER_TEMP/aryel-release/"* --target "$VERIFIED_SHA" --draft             --title 'Aryel Masaüstü 1.7.0' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release view v1.7.0 --json isDraft,assets | jq -e '.isDraft and (.assets | length == 7)'
