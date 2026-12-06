@@ -40,8 +40,8 @@ jobs:
           [[ "$(node -p process.arch)" == "$ARCH" ]]
           [[ "$(node -p 'require("./package.json").version')" == "$VER" ]]
           npm ci --no-fund --no-audit
-          electron="$(node -p 'require("electron")')"
-          ELECTRON_RUN_AS_NODE=1 "$electron" -e 'const assert = require("node:assert/strict"); assert.equal(process.versions.electron, "45.6.1"); assert.equal(process.versions.chrome, "156.0.8078.129"); console.log(process.versions.electron, process.versions.chrome);'
+          node node_modules/electron/install.js
+          node -e 'const {execFileSync}=require("node:child_process"); const probe="const assert=require(\"node:assert/strict\"); assert.equal(process.versions.electron, \"45.6.1\"); assert.equal(process.versions.chrome, \"156.0.8078.129\"); console.log(process.versions.electron, process.versions.chrome);"; execFileSync(require("electron"),["-e",probe],{env:{...process.env,ELECTRON_RUN_AS_NODE:"1"},stdio:"inherit"});'
           npm test
           npm run build:motion
       - name: Prepare Linux display and native dependencies
