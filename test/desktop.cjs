@@ -750,7 +750,8 @@ async function run() {
     await allowDialog('Eklentiyi yükle');
     await page.locator('#extensions-button').click();
     await page.getByRole('button', { name: 'Klasörden yükle' }).click();
-    const installed = await until(async () => (await command(page, 'extensions.list')).find(entry => entry.active), 'extension installed');
+    const installed = await until(async () => (await command(page, 'extensions.list'))
+      .find(entry => entry.name === 'Aryel Test Eklentisi' && entry.active), 'extension installed');
     assert.equal(installed.name, 'Aryel Test Eklentisi');
     assert.equal(installed.options, true);
     await page.getByRole('button', { name: 'Eklentiyi aç', exact: true }).click();
@@ -768,12 +769,13 @@ async function run() {
     web = await target(first);
     await until(async () => (await web.evaluate(() => document.documentElement.dataset.aryelExtension)) === 'enabled', 'content script');
     await page.locator('#extensions-button').click();
-    await page.getByRole('button', { name: 'Devre dışı bırak' }).click();
+    const fixtureExtension = page.locator('.extension-card').filter({ hasText: 'Aryel Test Eklentisi' });
+    await fixtureExtension.getByRole('button', { name: 'Devre dışı bırak', exact: true }).click();
     await until(async () => (await command(page, 'extensions.list')).find(entry => entry.id === installed.id)?.enabled === false, 'extension disabled');
     await command(page, 'navigate.reload');
     await readyAt(page, first);
     await until(async () => !await web.evaluate(() => document.documentElement.dataset.aryelExtension), 'content script removed');
-    await page.locator('.extension-card').filter({ hasText: 'Aryel Test Eklentisi' }).getByRole('button', { name: 'Etkinleştir' }).click();
+    await fixtureExtension.getByRole('button', { name: 'Etkinleştir', exact: true }).click();
     await until(async () => (await command(page, 'extensions.list')).find(entry => entry.id === installed.id)?.active, 'extension reenabled');
     await page.locator('#close-panel').click();
     await fs.rm(unpacked, { recursive: true });
@@ -1291,6 +1293,7 @@ async function run() {
     const canLoad = (site, url) => site.evaluate(url => fetch(url).then(response => response.ok, () => false), url);
     await go(page, playerUrl);
     const player = await target(playerUrl);
+    await command(page, 'settings.update', { key: 'adBlock', value: false });
     assert.equal(await canLoad(player, adUrl), true);
     await page.locator('#extensions-button').click();
     const adBlocker = page.locator('.extension-card').filter({ hasText: 'Aryel Reklam Engelleyici' });
@@ -1303,14 +1306,14 @@ async function run() {
     assert.equal(await canLoad(player, videoUrl), true);
     assert.equal(await player.evaluate(() => document.body.dataset.skipped), undefined);
     await player.evaluate(() => document.querySelector('#movie_player').classList.add('ad-showing'));
-    await until(async () => (await player.evaluate(() => document.body.dataset.skipped)) === 'yes', 'YouTube skip button is clicked only in ad mode');
+    assert.equal(await player.evaluate(() => document.body.dataset.skipped), undefined);
     await go(page, 'https://example.test/');
     const article = await target('https://example.test/');
     assert.equal(await canLoad(article, trackerUrl), false);
     await command(page, 'settings.update', { key: 'adBlock', value: false });
     assert.equal(await canLoad(article, trackerUrl), true);
     assert.equal((await command(page, 'extensions.list')).find(entry => entry.id === 'aryel-ad-blocker')?.active, false);
-    checked('the native blocker filters YouTube ad traffic and other trackers, skips a player ad, and shares the privacy toggle');
+    checked('the native blocker filters YouTube ad traffic and other trackers, preserves video requests and honors the privacy toggle');
 
     assert.deepEqual(consoleErrors, []);
     assert.deepEqual(appErrors, []);

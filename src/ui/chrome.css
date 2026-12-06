@@ -515,6 +515,7 @@ body[data-fullscreen="true"] #chrome { display: none; }
 }
 @media (max-width: 620px) {
   #toolbar { gap: 4px; padding-inline: 4px; }
+  .toolbar-group .icon-button { width: 30px; }
   #home-search { gap: 8px; padding-left: 10px; }
   #home-search .engine-picker select { width: 39px; color: transparent; padding: 0; }
   #home-search .engine-picker .engine-symbol { display: block; }

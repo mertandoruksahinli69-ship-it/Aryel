@@ -183,6 +183,8 @@ async function check(label, callback) {
     });
     await check('address, dropdown and window controls stay reachable at the 555px app minimum', async () => {
       await page.setViewportSize({ width: 555, height: 500 });
+      await page.waitForFunction(() => innerWidth === 555 &&
+        getComputedStyle(document.querySelector('#toolbar')).columnGap === '4px');
       const dimensions = await page.evaluate(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         return { width: innerWidth, address: rect('#address').width, menuRight: rect('#menu-button').right,
