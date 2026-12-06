@@ -63,10 +63,10 @@ Windows yükleyicisi Aryel’i `%LOCALAPPDATA%\Programs\Aryel` klasörüne kurar
 
 Ayarlar → Hakkında bölümündeki kararlı kanal GitHub sürümünü denetler. Aryel Windows’ta indireceği yükleyicinin SHA-256 özetini doğrular. macOS ve Linux’ta güncellemeyi indirme sayfasından kurabilirsin.
 
-Windows paketini hazırlamak için `npm run dist:win-dir` ve ardından `node scripts/compress-installer.cjs` çalıştır. İkinci komutun yazdığı `/DPayloadBytes` değerini `ISCC.exe` çağrısına ekle. `/DAppVersion=1.6.3` ile `installer/Aryel.iss` derlendiğinde yükleyici `release` klasörüne yazılır.
+Windows paketini hazırlamak için `npm run dist:win-dir` ve ardından `node scripts/compress-installer.cjs` çalıştır. İkinci komutun yazdığı `/DPayloadBytes` değerini `ISCC.exe` çağrısına ekle. `/DAppVersion=1.7.0` ile `installer/Aryel.iss` derlendiğinde yükleyici `release` klasörüne yazılır.
 
 Linux paketi için `npm run dist:linux-dir -- --x64` veya `npm run dist:linux-dir -- --arm64` çalıştır. Ardından `npm run dist:linux -- release/linux-unpacked x64 release` veya `npm run dist:linux -- release/linux-arm64-unpacked arm64 release` komutuyla `.deb` üret.
 
-macOS ARM64 paketini oluşturmak için Electron 45.4.1 darwin-arm64 ZIP dosyasını resmî Electron sürümünden indir ve özetini kontrol et. Linux derlemesindeki taşınabilir uygulama arşivini kullanarak `npm run dist:mac -- electron-v45.4.1-darwin-arm64.zip release/linux-unpacked/resources/app.asar release` çalıştır. Linux üzerinde derlerken son argüman olarak `rcodesign` çalıştırılabilir dosyasının yolunu ekle.
+macOS ARM64 paketini oluşturmak için Electron 45.6.1 darwin-arm64 ZIP dosyasını resmî Electron sürümünden indir ve özetini kontrol et. Linux derlemesindeki taşınabilir uygulama arşivini kullanarak `npm run dist:mac -- electron-v45.6.1-darwin-arm64.zip release/linux-unpacked/resources/app.asar release` çalıştır. Linux üzerinde derlerken son argüman olarak `rcodesign` çalıştırılabilir dosyasının yolunu ekle.
 
 Araçlar’daki doğa fotoğraflarını Unsplash’ta yayımlayan fotoğrafçılar [Adam Kool](https://images.unsplash.com/photo-1426604966848-d7adac402bff), [Intricate Explorer](https://unsplash.com/photos/5dz5OicoGPw) ve [Ryan Milrad](https://unsplash.com/photos/wFQQP1L3Hks).

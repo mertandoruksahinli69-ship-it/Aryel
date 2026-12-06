@@ -247,10 +247,21 @@ class BrowserManager {
   async quit() {
     if (this.quitting) return;
     this.quitting = true;
-    clearTimeout(this.clipboardTimer);
-    this.clearCopiedPassword?.();
-    await this.indexStore.flush();
-    app.quit();
+    let readyToQuit = false;
+    try {
+      if (isMac) {
+        for (const surface of [...this.windows.values()]) {
+          if (!surface.closed && !await surface.requestClose()) return;
+        }
+      }
+      clearTimeout(this.clipboardTimer);
+      this.clearCopiedPassword?.();
+      await this.indexStore.flush();
+      readyToQuit = true;
+      app.quit();
+    } finally {
+      if (!readyToQuit) this.quitting = false;
+    }
   }
 
   async openSystemBrowser(value) {
@@ -1338,6 +1349,11 @@ if (!app.requestSingleInstanceLock({ arguments: startupArguments })) app.quit();
 else {
   if (isMac) {
     app.on('window-all-closed', () => {});
+    app.on('before-quit', event => {
+      if (![...manager.windows.values()].some(surface => !surface.closed)) return;
+      event.preventDefault();
+      manager.quit().catch(error => console.error('[Aryel] macOS quit failed', error));
+    });
     app.on('activate', () => {
       if (!manager.starting && !manager.first()) manager.openExternalRequest({ urls: [], files: [] }).catch(() => {});
     });

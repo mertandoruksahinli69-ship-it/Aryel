@@ -54,6 +54,7 @@ jobs:
           sudo chown root:root "$sandbox"
           sudo chmod 4755 "$sandbox"
       - name: Exercise the proved Home regression in Aryel
+        timeout-minutes: 3
         shell: bash
         run: |
           set -euo pipefail
