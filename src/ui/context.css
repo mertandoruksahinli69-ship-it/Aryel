@@ -1,0 +1,82 @@
+body {
+  padding: 1px;
+  background: transparent;
+  font-size: 13px;
+}
+#context {
+  width: 100%;
+  height: 100%;
+  padding: 6px;
+  overflow: auto;
+  scrollbar-width: thin;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.context-nav {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  margin-bottom: 3px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid var(--line);
+}
+#context button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  text-align: left;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+}
+#context button:hover:not(:disabled), #context button:focus-visible {
+  background: var(--hover);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+#context button:disabled { opacity: .48; }
+#context button > svg { width: 16px; height: 16px; color: var(--soft); }
+#context .context-nav button { justify-content: center; min-height: 33px; }
+#context .context-nav svg { width: 18px; height: 18px; }
+#context hr { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
+#context kbd { flex: none; margin-left: auto; color: var(--muted); font: inherit; font-size: 11px; }
+.context-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#context.bookmark-menu { display: flex; flex-direction: column; overflow: hidden; }
+.bookmark-menu header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 3px;
+  padding: 0 2px 4px 9px;
+  border-bottom: 1px solid var(--line);
+}
+.bookmark-menu h1 { flex: 1; margin: 0; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+#context.bookmark-menu header button { width: 33px; padding: 5px 8px; }
+.bookmark-menu-list { min-height: 0; overflow: auto; scrollbar-width: thin; }
+.bookmark-menu button[data-menu-type="folder"] .context-label { font-weight: 620; }
+.menu-favicon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--item);
+  color: var(--text);
+  font-size: 10px;
+}
+.menu-favicon img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--item);
+  border-radius: inherit;
+}
+.submenu-arrow { margin-left: auto; }

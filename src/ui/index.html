@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="tr" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Aryel</title>
+  <link rel="stylesheet" href="chrome.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="motion-built.js" defer></script>
+  <script src="icons.js" defer></script>
+  <script src="address-suggestions.js" defer></script>
+  <script src="dashboard.js" defer></script>
+  <script src="chrome.js" defer></script>
+</head>
+<body>
+<div id="shell">
+  <header id="chrome" aria-label="Tarayıcı araçları">
+    <div id="titlebar">
+      <span class="app-mark" title="Aryel"><img src="icon.png" width="25" height="25" alt="Aryel"></span>
+      <div id="tab-exits" aria-hidden="true" inert></div>
+      <div id="tab-scroller"><div id="tabs" role="tablist" aria-label="Sekmeler"></div></div>
+      <button id="new-tab" class="icon-button new-tab" data-command="tab.new" data-icon="plus" type="button" aria-label="Yeni sekme" title="Yeni sekme (Ctrl+T)"></button>
+      <div id="drag-area"></div>
+      <span id="private-badge" class="private-badge" hidden><i data-icon="incognito"></i> Gizli pencere</span>
+      <div id="window-controls" aria-label="Pencere">
+        <button class="window-button" data-command="window.minimize" data-icon="minus" aria-label="Simge durumuna küçült" title="Simge durumuna küçült"></button>
+        <button id="maximize" class="window-button" data-command="window.maximize" data-icon="maximize" aria-label="Büyüt" title="Büyüt"></button>
+        <button id="close-window" class="window-button" data-command="window.close" data-icon="close" aria-label="Pencereyi kapat" title="Pencereyi kapat"></button>
+      </div>
+    </div>
+    <div id="toolbar" role="toolbar" aria-label="Gezinme">
+      <div class="toolbar-group nav-controls">
+        <button id="back" class="icon-button" type="button" data-command="navigate.back" data-icon="left" aria-label="Geri" title="Geri (Alt+←)" disabled></button>
+        <button id="forward" class="icon-button" type="button" data-command="navigate.forward" data-icon="right" aria-label="İleri" title="İleri (Alt+→)" disabled></button>
+        <button id="reload" class="icon-button" type="button" data-command="navigate.reload" data-icon="reload" aria-label="Yenile" title="Yenile (Ctrl+R)" disabled></button>
+        <button id="home-button" class="icon-button" type="button" data-command="navigate.home" data-icon="home" aria-label="Ana sayfa" title="Ana sayfa (Alt+Home)"></button>
+      </div>
+      <form id="address-form" role="search" autocomplete="off">
+        <button id="site-button" type="button" class="site-button" data-icon="search" aria-label="Site bilgileri" title="Adres veya arama" disabled></button>
+        <input id="address" aria-label="Adres ve arama çubuğu" placeholder="Bir adres yaz veya ara" maxlength="2200" spellcheck="false"
+          autocomplete="off" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
+        <label class="engine-picker" title="Varsayılan arama motoru">
+          <i class="engine-symbol" data-icon="search"></i><select data-engine-picker aria-label="Adres çubuğu arama motoru"></select><i data-icon="down"></i>
+        </label>
+        <button id="site-pin" type="button" class="icon-button star" data-icon="pin" aria-label="Siteyi sabitle" title="Siteyi sabitle" disabled></button>
+        <button id="site-passwords" type="button" class="icon-button star" data-panel="passwords" data-page="site" data-icon="key" aria-label="Bu sitenin şifreleri" title="Bu sitenin şifreleri" hidden></button>
+        <button id="star" type="button" class="icon-button star" data-icon="star" aria-label="Yer imi ekle" title="Yer imi ekle (Ctrl+D)" disabled></button>
+      </form>
+      <div class="toolbar-group library-controls">
+        <button id="bookmarks-button" class="icon-button extra-tool" type="button" data-panel="bookmarks" data-icon="bookmark" aria-label="Yer imleri" title="Yer imleri (Ctrl+Shift+B)"></button>
+        <button id="reopen-tab" class="icon-button" type="button" data-command="tab.reopen" data-icon="undo-tab" aria-label="Kapanan sekmeyi geri aç" title="Kapanan sekmeyi geri aç (Ctrl+Shift+T)" disabled></button>
+        <button id="downloads-button" class="icon-button download-tool" type="button" data-panel="downloads" data-icon="download" aria-label="İndirmeler" title="İndirmeler (Ctrl+J)"><span id="downloads-count" hidden></span></button>
+        <button id="split-button" class="icon-button extra-tool" type="button" data-panel="split" data-icon="split" aria-label="Bölünmüş görünüm" title="Bölünmüş görünüm"></button>
+        <button id="extensions-button" class="icon-button extra-tool" type="button" data-panel="extensions" data-icon="puzzle" aria-label="Eklentiler" title="Eklentiler"></button>
+        <div class="toolbar-divider"></div>
+        <button id="profile-button" class="profile-button" type="button" data-panel="settings" data-page="profiles" aria-label="Profiller" title="Profiller"><span id="profile-letter">K</span></button>
+        <button id="menu-button" class="icon-button" type="button" data-panel="menu" data-icon="menu" aria-label="Aryel menüsü" title="Aryel menüsü" aria-expanded="false"></button>
+      </div>
+    </div>
+    <nav id="bookmark-bar" aria-label="Yer imi çubuğu" hidden>
+      <div id="bookmark-strip"></div>
+    </nav>
+    <div id="suggestions-wrapper" hidden><div id="suggestions" class="suggestions-list" role="listbox" aria-label="Adres önerileri"></div></div>
+    <div id="find-bar" hidden>
+      <label class="find-field"><i data-icon="search"></i><input id="find-input" aria-label="Sayfada bul" placeholder="Sayfada bul" maxlength="320" autocomplete="off"></label>
+      <span id="find-count" aria-live="polite"></span>
+      <button id="find-prev" class="icon-button" data-icon="up" type="button" aria-label="Önceki eşleşme" title="Önceki eşleşme"></button>
+      <button id="find-next" class="icon-button" data-icon="down" type="button" aria-label="Sonraki eşleşme" title="Sonraki eşleşme"></button>
+      <button id="find-close" class="icon-button" data-icon="close" type="button" aria-label="Aramayı kapat" title="Aramayı kapat"></button>
+    </div>
+    <div id="load-progress" role="progressbar" aria-label="Sayfa yükleniyor" hidden><span></span></div>
+  </header>
+
+  <main id="workspace">
+    <section id="stage" aria-label="Web sayfası">
+      <div id="split-region" role="region" aria-label="Bölünmüş sekmeler" hidden></div>
+      <div id="home" hidden>
+        <div id="home-backdrop" aria-hidden="true"><img alt="" hidden></div>
+        <div class="dashboard">
+          <div class="dashboard-header">
+            <div class="wordmark"><img src="icon.png" alt="" draggable="false"><h1 id="home-title">Aryel</h1></div>
+            <button id="home-settings" class="soft-button" data-panel="settings" data-page="appearance" type="button" data-prefix-icon="sliders">Özelleştir</button>
+          </div>
+          <form id="home-search" role="search" autocomplete="off">
+            <i data-icon="search"></i>
+            <input id="home-query" maxlength="2200" aria-label="Web’de ara" placeholder="Web’de ara veya bir adres gir" spellcheck="false" autocomplete="off">
+            <label class="engine-picker" title="Varsayılan arama motoru">
+              <i class="engine-symbol" data-icon="search"></i><select data-engine-picker aria-label="Yeni sekme arama motoru"></select><i data-icon="down"></i>
+            </label>
+            <button type="submit" data-icon="right" aria-label="Git" title="Git"></button>
+          </form>
+          <div id="home-content">
+            <section class="dash-section" aria-labelledby="quick-heading">
+              <header class="dash-heading"><h2 id="quick-heading">Hızlı erişim</h2><button type="button" class="dash-text-button" data-panel="history">Geçmiş</button></header>
+              <div id="quick-links" aria-label="Hızlı bağlantılar"></div>
+            </section>
+            <section class="dash-section" aria-labelledby="home-bookmarks-heading">
+              <header class="dash-heading"><h2 id="home-bookmarks-heading">Yer imleri</h2><button type="button" class="dash-text-button" data-panel="bookmarks">Yer imlerini aç</button></header>
+              <div id="home-bookmarks"></div>
+            </section>
+            <section class="dash-section" aria-labelledby="tools-heading">
+              <header class="dash-heading">
+                <h2 id="tools-heading">Araçlar</h2>
+                <button id="toggle-tools" type="button" class="dash-text-button" aria-controls="dashboard-tools" aria-expanded="true">Gizle</button>
+              </header>
+              <div id="dashboard-tools">
+                <article class="dash-card lake-card">
+                  <img id="nature-photo" alt="" loading="lazy">
+                  <div class="nature-controls">
+                    <button id="nature-prev" type="button" class="icon-button" data-icon="left" aria-label="Önceki doğa fotoğrafı"></button>
+                    <button id="nature-next" type="button" class="icon-button" data-icon="right" aria-label="Sonraki doğa fotoğrafı"></button>
+                  </div>
+                  <div class="lake-overlay">
+                    <div class="nature-caption" aria-live="polite"><h3 id="nature-title"></h3><a id="nature-credit"></a></div>
+                    <button id="apply-lake" type="button" class="soft-button" data-prefix-icon="image">Arka plan yap</button>
+                  </div>
+                </article>
+                <article class="dash-card clock-card">
+                  <h3>Dünya saati</h3>
+                  <div id="world-clocks"></div>
+                </article>
+                <article class="dash-card timer-card">
+                  <h3>Odak sayacı</h3>
+                  <div id="timer-face">
+                    <button id="timer-run" class="icon-button" type="button" data-icon="play" aria-label="Sayacı başlat"></button>
+                    <span id="timer-time" role="timer">10:00</span>
+                  </div>
+                  <div id="timer-buttons">
+                    <button id="timer-down" class="icon-button" type="button" data-icon="minus" aria-label="Bir dakika azalt"></button>
+                    <button id="timer-reset" class="dash-text-button" type="button">Sıfırla</button>
+                    <button id="timer-up" class="icon-button" type="button" data-icon="plus" aria-label="Bir dakika ekle"></button>
+                  </div>
+                  <div class="timer-modes">
+                    <button type="button" data-timer-mode="focus" aria-pressed="true">Odaklan</button>
+                    <button type="button" data-timer-mode="break" aria-pressed="false">Mola</button>
+                  </div>
+                </article>
+                <article class="dash-card task-card">
+                  <h3>Görev listesi</h3>
+                  <form id="task-form" autocomplete="off">
+                    <input class="input" id="task-input" maxlength="100" placeholder="Yeni görev" aria-label="Yeni görev" required>
+                    <button class="icon-button" type="submit" data-icon="plus" aria-label="Görev ekle" title="Görev ekle"></button>
+                  </form>
+                  <div id="dashboard-tasks"></div>
+                </article>
+              </div>
+            </section>
+            <section class="dash-section" aria-labelledby="programs-heading">
+              <header class="dash-heading programs-heading">
+                <h2 id="programs-heading">Hazır Programlar <small>Beta</small></h2>
+                <label class="program-search">
+                  <i data-icon="search"></i>
+                  <input id="program-search" type="search" aria-label="Program ara" placeholder="Program ara" maxlength="80" autocomplete="off">
+                </label>
+              </header>
+              <div class="program-filters" role="group" aria-label="Program kategorileri">
+                <button type="button" data-program-category="all" aria-pressed="true">Tümü</button>
+                <button type="button" data-program-category="work" aria-pressed="false">Üretkenlik</button>
+                <button type="button" data-program-category="design" aria-pressed="false">Tasarım</button>
+                <button type="button" data-program-category="development" aria-pressed="false">Geliştirme</button>
+                <button type="button" data-program-category="favorites" aria-pressed="false">Favoriler</button>
+              </div>
+              <div id="home-programs"></div>
+              <p id="program-empty" class="dash-empty" role="status" hidden></p>
+            </section>
+          </div>
+          <div id="private-note" hidden>
+            <i data-icon="shield"></i>
+            <p>Bu pencerenin geçmişi, çerezleri ve site verileri profil oturumundan ayrı tutulur. İndirdiğin dosyalar seçtiğin klasörde kalır.</p>
+          </div>
+        </div>
+      </div>
+      <section id="onboarding" hidden aria-labelledby="welcome-heading">
+        <div class="welcome-card">
+          <header class="welcome-brand"><img src="icon.png" alt="" width="39" height="39"><span>Aryel</span></header>
+          <div id="welcome-content"></div>
+        </div>
+      </section>
+      <div id="error-page" hidden>
+        <div class="error-content">
+          <span class="error-icon" data-icon="warning"></span>
+          <h1 id="error-title"></h1>
+          <p id="error-message"></p>
+          <code id="error-code"></code>
+          <div class="error-actions">
+            <button type="button" class="primary-button" data-command="navigate.retry" data-prefix-icon="reload">Yeniden dene</button>
+            <button type="button" class="soft-button" data-command="navigate.home">Ana sayfa</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <aside id="side-panel" hidden aria-labelledby="panel-title">
+      <header id="panel-header">
+        <span id="panel-glyph" class="panel-glyph" aria-hidden="true"></span>
+        <div class="panel-heading"><h2 id="panel-title"></h2><p id="panel-subtitle" hidden></p></div>
+        <button id="close-panel" class="icon-button" type="button" data-icon="close" title="Paneli kapat" aria-label="Paneli kapat"></button>
+      </header>
+      <div id="panel-tools"></div>
+      <div id="panel-body"></div>
+    </aside>
+  </main>
+  <div id="toast" role="status" aria-live="polite" hidden><i data-icon="info"></i><span></span><button class="icon-button" type="button" data-icon="close" aria-label="Bildirimi kapat" title="Bildirimi kapat"></button></div>
+</div>
+</body>
+</html>

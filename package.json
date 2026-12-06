@@ -1,0 +1,86 @@
+{
+  "name": "aryel-browser",
+  "version": "1.6.6",
+  "private": true,
+  "description": "Aryel desktop web browser",
+  "author": "Aryel",
+  "desktopName": "aryel.desktop",
+  "license": "UNLICENSED",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.cjs",
+    "test:desktop": "node test/desktop.cjs",
+    "dist": "electron-builder --win portable --x64 --publish never",
+    "build:motion": "node scripts/build-motion.mjs",
+    "prestart": "npm run build:motion",
+    "pretest:desktop": "npm run build:motion",
+    "predist": "npm run build:motion",
+    "predist:win-dir": "npm run build:motion",
+    "dist:win-dir": "electron-builder --win dir --x64 --publish never",
+    "predist:linux-dir": "npm run build:motion",
+    "dist:linux-dir": "electron-builder --linux dir --publish never",
+    "dist:linux": "node scripts/package-linux.cjs",
+    "dist:mac": "node scripts/package-macos.cjs"
+  },
+  "devDependencies": {
+    "@electron/fuses": "2.1.0",
+    "electron": "45.4.1",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.60.0",
+    "plist": "3.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.545",
+    "resedit": "3.0.2"
+  },
+  "build": {
+    "appId": "app.aryel.browser",
+    "productName": "Aryel",
+    "copyright": "Copyright © 2026 Aryel",
+    "asar": true,
+    "artifactName": "Aryel.${ext}",
+    "files": [
+      "src/**/*",
+      "assets/icon.png",
+      "assets/*.webp",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "assets"
+    },
+    "afterPack": "./scripts/harden.cjs",
+    "electronLanguages": [
+      "en-US",
+      "en-GB",
+      "tr"
+    ],
+    "linux": {
+      "executableName": "aryel",
+      "category": "Network;WebBrowser"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": false
+    },
+    "portable": {
+      "requestExecutionLevel": "user",
+      "unpackDirName": true
+    }
+  },
+  "dependencies": {
+    "@ghostery/adblocker": "2.20.3",
+    "parse5": "8.0.0",
+    "yauzl": "3.4.0"
+  }
+}

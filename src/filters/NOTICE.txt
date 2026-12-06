@@ -1,0 +1,10 @@
+The EasyList authors (https://easylist.to/) compiled the source lists.
+EasyList official release version 202612050838
+SHA-256: 4c1b5d68fc3650ee65ce2138d6639a50bfc57c4b063f38aee04ee97c2761cedc
+EasyPrivacy official release version 202612050838
+SHA-256: 39a545f8e9cc52ec3e433b0b1b07ebe3ec8b59e1fb533ad2bc9e83618ae5c6bb
+Sources: https://github.com/easylist/easylist
+Subscriptions: https://easylist.to/easylist/easylist.txt and https://easylist.to/easylist/easyprivacy.txt
+Licence: Creative Commons Attribution-ShareAlike 3.0 Unported (CC-BY-SA-3.0.txt).
+Aryel combined the lists into a compressed matcher snapshot with scripts/build-ad-filters.cjs.
+The same licence applies to the resulting snapshot. Rule data contains no executable scriptlets.
