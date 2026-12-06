@@ -14,13 +14,22 @@ const root = path.resolve(__dirname, '..');
 const origin = 'https://chatgpt.com';
 const url = origin + '/c/sidebar-fixture';
 const html = `<!doctype html><title>ChatGPT sidebar fixture</title>
-<nav><button type="button" data-slate-sidebar-toggle aria-label="Open sidebar"
+<nav data-app-navigation-rail><button type="button" data-slate-sidebar-toggle aria-label="Open sidebar"
   aria-controls="sidebar" aria-expanded="false"><span>Menu</span></button>
-  <a href="/" aria-label="Home">Home</a></nav>
+  <button type="button" data-sidebar-destination="builtin:home"><svg aria-hidden="true"
+    width="24" height="24"><rect width="24" height="24"/></svg><span>Home</span></button>
+  <a href="/" aria-label="ChatGPT logo">ChatGPT</a></nav>
 <aside hidden id="sidebar">Conversation list</aside>
+<dialog>Stay on this page?</dialog>
 <script>
   document.querySelector('a').addEventListener('click', ev => ev.preventDefault());
-  document.querySelector('button').addEventListener('click', ev => {
+  document.querySelector('[data-sidebar-destination="builtin:home"]').addEventListener('click', () => {
+    if (location.search === '?spa') {
+      document.body.dataset.spa = 'retained';
+      history.pushState({}, '', '/');
+    } else if (location.search === '?dialog') document.querySelector('dialog').showModal();
+  });
+  document.querySelector('[data-slate-sidebar-toggle]').addEventListener('click', ev => {
     const panel = document.getElementById(ev.currentTarget.getAttribute('aria-controls'));
     panel.hidden = !panel.hidden;
     ev.currentTarget.setAttribute('aria-expanded', String(!panel.hidden));
@@ -60,6 +69,10 @@ async function run() {
       chromiumSandbox: !cloud,
       timeout: 25000,
     });
+    const runtime = await app.evaluate(({ app }) => ({ version: app.getVersion(), ...process.versions }));
+    assert.equal(runtime.version, require('../package.json').version);
+    assert.equal(runtime.electron, require('../package.json').devDependencies.electron);
+    console.log(`PASS Aryel ${runtime.version} uses Electron ${runtime.electron} / Chromium ${runtime.chrome}`);
     const chrome = await app.firstWindow();
     await chrome.locator('#tabs [role=tab]').first().waitFor();
     await app.evaluate(({ session }, { engine, html, origin }) => {
@@ -85,9 +98,34 @@ async function run() {
     await sleep(1350);
     assert.equal(web.url(), url);
     console.log('PASS ChatGPT sidebar fixture: trusted mouse and Enter, unchanged route');
-    await web.getByRole('link', { name: 'Home' }).click();
-    await until(() => web.url() === origin + '/', 'independent home fallback');
-    console.log('PASS ChatGPT Home fixture: blocked SPA link falls back to home separately');
+    const home = web.getByRole('button', { name: 'Home', exact: true });
+    await home.dispatchEvent('click');
+    await sleep(1350);
+    assert.equal(web.url(), url);
+    await home.locator('svg').click();
+    await web.waitForURL(origin + '/', { timeout: 4500 });
+    console.log('PASS stalled builtin:home rail button recovers after a trusted icon click');
+
+    async function openFixture(query = '') {
+      assert.equal((await command('navigate.url', { url: url + query })).ok, true);
+      await web.waitForURL(url + query, { waitUntil: 'domcontentloaded' });
+      await command('navigate.focus-page', {});
+    }
+    await openFixture('?spa');
+    await home.press('Enter');
+    await web.waitForURL(origin + '/');
+    await sleep(1350);
+    assert.equal(await web.locator('body').getAttribute('data-spa'), 'retained');
+    await openFixture('?dialog');
+    await home.click();
+    await web.locator('dialog').waitFor();
+    await sleep(1350);
+    assert.equal(web.url(), url + '?dialog');
+    console.log('PASS working keyboard navigation and confirmation dialogs take precedence');
+    await openFixture();
+    await web.getByRole('link', { name: 'ChatGPT logo' }).click();
+    await web.waitForURL(origin + '/', { timeout: 4500 });
+    console.log('PASS stalled Home anchor still recovers separately');
   } finally {
     await app?.close().catch(() => {});
     await fs.rm(temp, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});

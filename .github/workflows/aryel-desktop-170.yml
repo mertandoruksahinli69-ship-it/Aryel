@@ -1,0 +1,246 @@
+name: Aryel 1.7 desktop verification
+on:
+  push:
+    branches: ['ci/aryel-desktop-1.7.0']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aryel-desktop-170-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    name: ${{ matrix.platform }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows, arch: x64, runner: windows-2025}
+          - {platform: linux, arch: x64, runner: ubuntu-24.04}
+          - {platform: linux, arch: arm64, runner: ubuntu-24.04-arm}
+          - {platform: macOS, arch: x64, runner: macos-15-intel}
+          - {platform: macOS, arch: arm64, runner: macos-15}
+    env:
+      ARCH: ${{ matrix.arch }}
+      VER: '1.7.0'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Install dependencies and verify native runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(node -p process.arch)" == "$ARCH" ]]
+          [[ "$(node -p 'require("./package.json").version')" == "$VER" ]]
+          npm ci --no-fund --no-audit
+          electron="$(node -p 'require("electron")')"
+          ELECTRON_RUN_AS_NODE=1 "$electron" -e 'const assert = require("node:assert/strict"); assert.equal(process.versions.electron, "45.6.1"); assert.equal(process.versions.chrome, "156.0.8078.129"); console.log(process.versions.electron, process.versions.chrome);'
+          npm test
+          npm run build:motion
+      - name: Prepare Linux display and native dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xdotool xauth libgtk-3-0t64 libnss3 libasound2t64 libgbm1
+      - name: Exercise the proved Home regression in Aryel
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run -a node test/chatgpt-sidebar.desktop.cjs
+          else
+            node test/chatgpt-sidebar.desktop.cjs
+          fi
+      - name: Check Windows toolbar motion and browser interactions
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($test in 'download-consent.desktop.cjs','tabs-zoom.desktop.cjs') {
+            node "test/$test"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          $chrome = Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe'
+          if (Test-Path $edge) { $env:CHROMIUM_PATH = $edge }
+          elseif (Test-Path $chrome) { $env:CHROMIUM_PATH = $chrome }
+          else { npx --no-install playwright-core install chromium --only-shell; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+          node test/renderer-smoke.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows installer and verify upgrade from 1.6.6
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run dist:win-dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $compiler)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+            if ((Get-FileHash $setup).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup SHA-256 mismatch' }
+            $install = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+            if ($install.ExitCode -ne 0 -or -not (Test-Path $compiler)) { throw 'Inno Setup failed to install' }
+          }
+          $log = node scripts/compress-installer.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $size = [regex]::Match(($log -join "`n"), 'Inno Setup /DPayloadBytes=(\d+)')
+          if (-not $size.Success) { throw 'Payload byte count missing' }
+          & $compiler "/DAppVersion=$env:VER" "/DPayloadBytes=$($size.Groups[1].Value)" 'installer/Aryel.iss'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $candidate = Get-Item "release/Aryel-Setup-$env:VER-x64.exe"
+          $previous = Join-Path $env:RUNNER_TEMP 'Aryel-Setup-1.6.6-x64.exe'
+          Invoke-WebRequest 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.6/Aryel-Setup-1.6.6-x64.exe' -OutFile $previous
+          if ((Get-FileHash $previous).Hash -ne '739B50BA6ECB0C5E480B6A771EC801A898061E1C6D917B6F836E52A78C01CA71') { throw '1.6.6 installer SHA-256 mismatch' }
+          $target = Join-Path $env:RUNNER_TEMP 'Aryel upgrade install'
+          $profile = Join-Path $env:RUNNER_TEMP 'Aryel upgrade data'
+          $browser = Join-Path $target 'Aryel.exe'
+          function Install-Aryel([string]$file) {
+            $result = Start-Process $file -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $target + '"') -Wait -PassThru
+            if ($result.ExitCode -ne 0) { throw "Installer exited $($result.ExitCode)" }
+          }
+          function Test-InstalledBrowser([string]$version) {
+            if ((Get-Item $browser).VersionInfo.ProductVersion -notlike "$version*") { throw "Wrong installed version for $version" }
+            $original = $env:LOCALAPPDATA
+            try {
+              $env:LOCALAPPDATA = $profile
+              $app = Start-Process $browser -PassThru
+            } finally { $env:LOCALAPPDATA = $original }
+            try {
+              for ($i = 0; $i -lt 40; $i++) {
+                Start-Sleep -Milliseconds 750
+                $app.Refresh()
+                if ($app.HasExited -or $app.MainWindowHandle -ne [IntPtr]::Zero) { break }
+              }
+              if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero) { throw "Aryel $version did not open" }
+              if (-not $app.CloseMainWindow() -or -not $app.WaitForExit(15000)) { throw "Aryel $version did not close normally" }
+              Write-Host "PASS Installed Aryel $version opened and closed"
+            } finally { if (-not $app.HasExited) { Stop-Process -Id $app.Id -ErrorAction SilentlyContinue } }
+          }
+          Install-Aryel $previous
+          node test/in-place-upgrade.desktop.cjs seed $profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Test-InstalledBrowser '1.6.6'
+          Install-Aryel $candidate.FullName
+          Test-InstalledBrowser $env:VER
+          node test/in-place-upgrade.desktop.cjs verify $profile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $asar = Join-Path $target 'resources/app.asar'
+          node -e 'const a=require("node:assert/strict"),f=require("node:fs"),p=require("@electron/asar"); for(const name of ["src/site-navigation.cjs","src/ui/chrome.js"]) a.deepEqual(p.extractFile(process.argv[1],name),f.readFileSync(name));' $asar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item out -ItemType Directory -Force | Out-Null
+          Copy-Item $candidate.FullName out
+      - name: Build, install and launch native Debian package
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run dist:linux-dir -- "--$ARCH"
+          packed=release/linux-unpacked
+          if [[ "$ARCH" == arm64 ]]; then packed=release/linux-arm64-unpacked; fi
+          npm run dist:linux -- "$packed" "$ARCH" out
+          package="$PWD/out/Aryel-$VER-linux-$ARCH.deb"
+          test "$(dpkg-deb -f "$package" Version)" = "$VER"
+          sudo apt-get install -y -qq "$package"
+          test "$(stat -c '%u:%g:%a' /opt/Aryel/chrome-sandbox)" = '0:0:4755'
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/aryel-user" XDG_CACHE_HOME="$RUNNER_TEMP/aryel-cache"
+          mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME"
+          timeout 45s xvfb-run -a bash -euc '
+            /opt/Aryel/aryel > "$RUNNER_TEMP/aryel-smoke.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; cat \"$RUNNER_TEMP/aryel-smoke.log\"" EXIT
+            for i in $(seq 1 25); do
+              kill -0 "$pid"
+              if xdotool search --onlyvisible --pid "$pid" >/dev/null; then
+                echo "PASS native installed Aryel window"
+                exit 0
+              fi
+              sleep 1
+            done
+            exit 1
+          '
+      - name: Build and launch the native macOS bundle
+        if: matrix.platform == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sips -z 512 512 assets/icon.png --out "$RUNNER_TEMP/aryel-512.png"
+          node ./node_modules/electron-builder/cli.js --dir --mac "--$ARCH" --publish never -c.mac.identity=null "-c.mac.icon=$RUNNER_TEMP/aryel-512.png"
+          asar="$(find release -path '*/Contents/Resources/app.asar' -print -quit)"
+          test -n "$asar"
+          electron="$(node -p 'require("electron/package.json").version')"
+          filename="electron-v$electron-darwin-$ARCH.zip"
+          zip="$RUNNER_TEMP/$filename"
+          curl -fLsS --retry 2 --max-time 120 "https://github.com/electron/electron/releases/download/v$electron/$filename" -o "$zip"
+          node -e 'const f=require("node:fs"),c=require("node:crypto"),a=require("node:assert/strict"),z=process.argv[1]; a.equal(c.createHash("sha256").update(f.readFileSync(z)).digest("hex"),require("./node_modules/electron/checksums.json")[require("node:path").basename(z)]);' "$zip"
+          npm run dist:mac -- "$zip" "$asar" out - "$ARCH"
+          mkdir -p "$RUNNER_TEMP/installed"
+          tar -xJf "out/Aryel-$VER-macOS-$ARCH.tar.xz" -C "$RUNNER_TEMP/installed"
+          installed="$RUNNER_TEMP/installed/Aryel.app"
+          codesign --verify --deep --strict "$installed"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$installed/Contents/Info.plist")" = "$VER"
+          arch_name="$ARCH"
+          if [[ "$ARCH" == x64 ]]; then arch_name=x86_64; fi
+          lipo "$installed/Contents/MacOS/Aryel" -verify_arch "$arch_name"
+          cat > "$RUNNER_TEMP/aryel-window.swift" <<'SWIFT'
+          import CoreGraphics
+          import Foundation
+          let pid = Int(CommandLine.arguments[1])!
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+          let visible = windows.contains { entry in
+            guard entry[kCGWindowOwnerPID as String] as? Int == pid,
+                  entry[kCGWindowLayer as String] as? Int == 0,
+                  let bounds = entry[kCGWindowBounds as String] as? [String: Double] else { return false }
+            return (bounds["Width"] ?? 0) >= 300 && (bounds["Height"] ?? 0) >= 200
+          }
+          exit(visible ? 0 : 1)
+          SWIFT
+          swiftc "$RUNNER_TEMP/aryel-window.swift" -o "$RUNNER_TEMP/aryel-window"
+          open -na "$installed"
+          for i in $(seq 1 35); do
+            pid="$(pgrep -of "^$installed/Contents/MacOS/Aryel( |$)" || true)"
+            if [[ -n "$pid" ]] && "$RUNNER_TEMP/aryel-window" "$pid" && test -d "$HOME/Library/Application Support/Aryel/profiles/default"; then
+              echo 'PASS native installed macOS window and writable browser profile'
+              kill "$pid"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Record package digest
+        shell: bash
+        run: |
+          cd out
+          shasum -a 256 Aryel-* > "SHA256SUMS-${{ matrix.platform }}-$ARCH"
+          shasum -a 256 -c "SHA256SUMS-${{ matrix.platform }}-$ARCH"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-1.7.0-${{ matrix.platform }}-${{ matrix.arch }}
+          path: out/*
+          if-no-files-found: error
+  source:
+    runs-on: ubuntu-24.04
+    needs: native
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Archive the verified source revision
+        run: |
+          mkdir out
+          git archive --prefix=Aryel-1.7.0/ --format=zip --output=out/Aryel-1.7.0-Desktop-kaynak.zip HEAD
+          cd out
+          sha256sum Aryel-1.7.0-Desktop-kaynak.zip > SHA256SUMS-SOURCE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Aryel-1.7.0-desktop-source
+          path: out/*
+          if-no-files-found: error

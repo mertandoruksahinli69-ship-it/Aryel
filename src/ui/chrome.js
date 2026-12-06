@@ -304,6 +304,8 @@ function animateTabExit(element, rect, viewport) {
   const ghost = element.cloneNode(true);
   ghost.classList.remove('opening', 'dragging', 'drop-before', 'drop-after');
   ghost.draggable = false;
+  ghost.inert = true;
+  ghost.setAttribute('aria-hidden', 'true');
   ghost.removeAttribute('data-id');
   ghost.style.left = rect.left - bounds.left + 'px';
   ghost.style.top = rect.top - bounds.top + 'px';
@@ -407,9 +409,9 @@ function renderTabs(items, switched) {
     }
   }
   if (before) {
-    for (const [id, tab] of tabs) {
+    const positions = [...tabs].map(([id, tab]) => [id, tab, tab.element.getBoundingClientRect()]);
+    for (const [id, tab, final] of positions) {
       const initial = before.get(id);
-      const final = tab.element.getBoundingClientRect();
       if (!initial?.width || !final.width) continue;
       const dx = initial.left - final.left;
       const dy = initial.top - final.top;
@@ -418,7 +420,9 @@ function renderTabs(items, switched) {
       tab.motion = tab.element.animate([
         { transform: 'translate(' + dx + 'px,' + dy + 'px) scaleX(' + scale + ')', transformOrigin: 'left center' },
         { transform: 'none', transformOrigin: 'left center' }
-      ], { duration: 168, easing: 'cubic-bezier(.2,.75,.24,1)' });
+      ], { duration: 240, easing: 'cubic-bezier(.25,.35,.4,1)', fill: 'backwards' });
+      // Paint the previous visual position even before the animation's first frame.
+      tab.motion.currentTime = 0;
     }
   }
   orderedTabs = ids;

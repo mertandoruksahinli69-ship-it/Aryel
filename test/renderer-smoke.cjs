@@ -37,7 +37,7 @@ function fixture() {
     active: { id: 'new', url: '', home: true, protocol: '', loading: false },
     profile: { id: 'fixture', name: 'Kişisel' },
     revision: { wallpaper: 0, bookmarks: 0 }, programs: [], split: null,
-    downloads: 2, bookmarksCount: 1, desktopBackdrop: false, pins: [],
+    downloads: 2, bookmarksCount: 1, desktopBackdrop: false, pins: [], recent: [],
     naturePhotos: [{ file: 'lake.webp', key: 'lake', alt: 'Bir göl', name: 'Sisli göl',
       author: 'Aryel', url: 'https://example.test/photo' }],
     home: { key: 'fixture', historyCount: 2,
@@ -168,6 +168,7 @@ async function check(label, callback) {
         entry.name === 'navigate' && entry.value.value === 'örnek arama'));
     });
     await check('address focus has detectable contrast in dark, light and glass presets', async () => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       for (const [theme, style] of [['dark', 'mono'], ['light', 'mono'], ['dark', 'slate'], ['dark', 'glass'], ['light', 'frost']]) {
         await page.evaluate(([theme, style]) => {
           const f = window.__aryelFixture;
@@ -190,6 +191,41 @@ async function check(label, callback) {
       assert.ok(dimensions.address >= 120, JSON.stringify(dimensions));
       assert.ok(dimensions.menuRight <= dimensions.width && dimensions.closeRight <= dimensions.width, JSON.stringify(dimensions));
       assert.ok(dimensions.engineWidth > 0);
+    });
+    await check('closing the tab on the left moves the surviving tab from its current position', async () => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+      await page.evaluate(() => sessionStorage.setItem('pause-motion', '1'));
+      await page.reload();
+      await page.locator('[data-id="read"]').waitFor();
+      const motion = await page.evaluate(async () => {
+        const target = document.querySelector('#tabs [data-id="read"]');
+        const x = () => target.getBoundingClientRect().left;
+        const hit = () => {
+          const bounds = target.getBoundingClientRect();
+          return target.contains(document.elementFromPoint(bounds.left + 12, bounds.top + bounds.height / 2));
+        };
+        const initial = x();
+        await window.aryel.command('tab.close', { id: 'news' });
+        const animation = target.getAnimations().find(item => item.effect.getKeyframes()[0].transform?.includes('scaleX'));
+        const duration = animation.effect.getTiming().duration;
+        const start = x();
+        animation.currentTime = duration * .25;
+        const early = x();
+        const clickable = hit();
+        animation.currentTime = duration * .5;
+        const middle = x();
+        const inaccessibleGhost = document.querySelector('#tab-exits .tab')?.inert;
+        animation.finish();
+        return { initial, start, early, middle, final: x(), duration, clickable, inaccessibleGhost, sameNode: target.isConnected };
+      });
+      assert.ok(motion.initial - motion.final > 80, JSON.stringify(motion));
+      assert.ok(Math.abs(motion.initial - motion.start) < 1, JSON.stringify(motion));
+      assert.ok(motion.start > motion.early && motion.early > motion.middle && motion.middle > motion.final, JSON.stringify(motion));
+      assert.ok((motion.start - motion.early) / (motion.start - motion.final) < .5, JSON.stringify(motion));
+      assert.ok(motion.clickable && motion.inaccessibleGhost && motion.sameNode, JSON.stringify(motion));
+      await page.getByRole('tab', { name: 'Okuma listesi ve notlar' }).click();
+      assert.equal(await page.getByRole('tab', { name: 'Okuma listesi ve notlar' }).getAttribute('aria-selected'), 'true');
     });
     await check('OS reduced-motion cancels an exit in flight and keeps a static loading cue', async () => {
       await page.setViewportSize({ width: 1280, height: 800 });

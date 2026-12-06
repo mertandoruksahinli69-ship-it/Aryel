@@ -21,7 +21,7 @@ function fixture({ origin = CHATGPT, transition = null, visible = true, dialog =
     querySelectorAll: () => dialog ? [dialog] : [],
     hasFocus: () => focused
   };
-  class Anchor {
+  class Control {
     constructor(attributes = {}, options = {}) {
       this.attributes = attributes;
       this.href = options.href || origin + '/';
@@ -29,11 +29,16 @@ function fixture({ origin = CHATGPT, transition = null, visible = true, dialog =
     }
     hasAttribute(key) { return Object.hasOwn(this.attributes, key); }
     getAttribute(key) { return this.attributes[key] ?? null; }
-    closest() { return this.nav ? {} : null; }
+    closest(selector) { return !selector.includes('[inert]') && this.nav ? {} : null; }
+  }
+  class Anchor extends Control {
     matches() { return ['ChatGPT logo', 'Home'].includes(this.attributes['aria-label']); }
   }
+  class Button extends Control {
+    matches(selector) { return selector.includes('builtin:home') && this.attributes['data-sidebar-destination'] === 'builtin:home'; }
+  }
   vm.runInNewContext(HOME_NAVIGATION, {
-    window, location, document, HTMLAnchorElement: Anchor,
+    window, location, document, HTMLAnchorElement: Anchor, HTMLButtonElement: Button,
     setTimeout: fn => { tasks.set(++n, fn); return n; },
     clearTimeout: id => tasks.delete(id)
   });
@@ -41,7 +46,7 @@ function fixture({ origin = CHATGPT, transition = null, visible = true, dialog =
     isTrusted: true, button: 0, defaultPrevented: true, composedPath: () => [node], ...options
   });
   const run = () => { for (const cb of tasks.values()) cb(); tasks.clear(); };
-  return { click, run, assigned, location, Anchor };
+  return { click, run, assigned, location, Anchor, Button };
 }
 test('stalled ChatGPT Home recovery works without the optional Navigation API', () => {
   const p = fixture({ noNavigationApi: true });
@@ -64,6 +69,21 @@ test('ChatGPT toggles, modified clicks and synthetic clicks never turn into a fu
   p.click(new p.Anchor({ target: '_blank' }));
   p.run();
   assert.deepEqual(p.assigned, []);
+});
+
+test('only a trusted stalled ChatGPT rail Home button can navigate without a canceled link', () => {
+  const p = fixture();
+  const home = new p.Button({ 'data-sidebar-destination': 'builtin:home', 'aria-expanded': 'false' });
+  const click = node => p.click(node, { defaultPrevented: false });
+  click(new p.Button({ 'data-sidebar-destination': 'builtin:images' }));
+  p.run();
+  click(home);
+  home.attributes['aria-expanded'] = 'true';
+  p.run();
+  assert.deepEqual(p.assigned, []);
+  click(home);
+  p.run();
+  assert.deepEqual(p.assigned, [CHATGPT + '/']);
 });
 test('the fallback stays on the requesting main origin and yields to existing routing and dialogs', () => {
   for (const settings of [
