@@ -18,7 +18,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 20
       - name: Verify candidate run before staging any release files
         run: |
           set -euo pipefail
@@ -28,7 +28,8 @@ jobs:
               ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
               ["linux arm64", "linux x64", "macOS arm64", "macOS x64", "source", "windows x64"]
             '
-          test "$(git rev-parse HEAD^)" = "$VERIFIED_SHA"
+          git merge-base --is-ancestor "$VERIFIED_SHA" HEAD
+          git diff --exit-code "$VERIFIED_SHA" HEAD -- . ':!.github/workflows/aryel-stage-170.yml'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
