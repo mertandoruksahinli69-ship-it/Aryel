@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: aryel-desktop-170-${{ github.ref }}
+  group: aryel-desktop-170-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   native:
@@ -81,6 +81,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build Windows installer and verify upgrade from 1.6.6
         if: matrix.platform == 'windows'
+        timeout-minutes: 16
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -89,20 +90,21 @@ jobs:
           $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (-not (Test-Path $compiler)) {
             $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
-            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+            Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup -TimeoutSec 120
             if ((Get-FileHash $setup).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') { throw 'Inno Setup SHA-256 mismatch' }
             $install = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
             if ($install.ExitCode -ne 0 -or -not (Test-Path $compiler)) { throw 'Inno Setup failed to install' }
           }
           $log = node scripts/compress-installer.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $log | Write-Host
           $size = [regex]::Match(($log -join "`n"), 'Inno Setup /DPayloadBytes=(\d+)')
           if (-not $size.Success) { throw 'Payload byte count missing' }
           & $compiler "/DAppVersion=$env:VER" "/DPayloadBytes=$($size.Groups[1].Value)" 'installer/Aryel.iss'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $candidate = Get-Item "release/Aryel-Setup-$env:VER-x64.exe"
           $previous = Join-Path $env:RUNNER_TEMP 'Aryel-Setup-1.6.6-x64.exe'
-          Invoke-WebRequest 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.6/Aryel-Setup-1.6.6-x64.exe' -OutFile $previous
+          Invoke-WebRequest 'https://github.com/mertandoruksahinli69-ship-it/Aryel/releases/download/v1.6.6/Aryel-Setup-1.6.6-x64.exe' -OutFile $previous -TimeoutSec 120
           if ((Get-FileHash $previous).Hash -ne '739B50BA6ECB0C5E480B6A771EC801A898061E1C6D917B6F836E52A78C01CA71') { throw '1.6.6 installer SHA-256 mismatch' }
           $target = Join-Path $env:RUNNER_TEMP 'Aryel upgrade install'
           $profile = Join-Path $env:RUNNER_TEMP 'Aryel upgrade data'
