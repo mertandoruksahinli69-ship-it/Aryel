@@ -1,0 +1,84 @@
+name: Stage verified Aryel 2.0.0 release assets
+on:
+  push:
+    branches: ['stage/aryel-desktop-2.0.0']
+    paths: ['.github/workflows/aryel-stage-200.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERIFIED_RUN: '51926698567'
+      VERIFIED_SHA: 'c867e896777e0278e712d9c102377bd74b641dd6'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - name: Verify candidate run before staging any release files
+        run: |
+          set -euo pipefail
+          gh run view "$VERIFIED_RUN" --json headSha,status,conclusion,jobs |
+            jq -e --arg sha "$VERIFIED_SHA" '
+              .headSha == $sha and .status == "completed" and .conclusion == "success" and
+              ([.jobs[] | select(.conclusion == "success") | .name] | sort) ==
+              ["linux arm64", "linux x64", "macOS arm64", "macOS x64", "source", "windows x64"]
+            '
+          git merge-base --is-ancestor "$VERIFIED_SHA" HEAD
+          git diff --exit-code "$VERIFIED_SHA" HEAD -- . ':!.github/workflows/aryel-stage-200.yml'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ env.VERIFIED_RUN }}
+          path: ${{ runner.temp }}/aryel-verified
+      - name: Check all six artifacts against their recorded digests
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/aryel-release"
+          cd "$RUNNER_TEMP/aryel-verified"
+          find . -maxdepth 2 -type f -print | sort
+          while IFS='|' read -r target name sums; do
+            (
+              cd "Aryel-2.0.0-$target"
+              test -f "$name"
+              test "$(wc -l < "$sums")" -eq 1
+              read -r digest listed extra < <(tr -d '\r' < "$sums")
+              [[ "$digest" =~ ^[a-f0-9]{64}$ && "${listed#\*}" == "$name" && -z "$extra" ]]
+              printf '%s  %s\n' "$digest" "$name" | sha256sum -c -
+              cp -- "$name" "$RUNNER_TEMP/aryel-release/"
+            )
+          done <<'ASSETS'
+          windows-x64|Aryel-Setup-2.0.0-x64.exe|SHA256SUMS-windows-x64
+          linux-x64|Aryel-2.0.0-linux-x64.deb|SHA256SUMS-linux-x64
+          linux-arm64|Aryel-2.0.0-linux-arm64.deb|SHA256SUMS-linux-arm64
+          macOS-x64|Aryel-2.0.0-macOS-x64.tar.xz|SHA256SUMS-macOS-x64
+          macOS-arm64|Aryel-2.0.0-macOS-arm64.tar.xz|SHA256SUMS-macOS-arm64
+          desktop-source|Aryel-2.0.0-Desktop-kaynak.zip|SHA256SUMS-SOURCE
+          ASSETS
+          cd "$RUNNER_TEMP/aryel-release"
+          sha256sum Aryel-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Upload verified files to a private GitHub release draft
+        run: |
+          set -euo pipefail
+          if gh release view v2.0.0 >/dev/null 2>&1; then
+            echo 'A release already exists at v2.0.0.'
+            exit 1
+          fi
+          cp RELEASE-2.0.0.md "$RUNNER_TEMP/release-notes.md"
+          cat >> "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+
+          Windows x64, Linux x64 ve ARM64, macOS Intel ve Apple Silicon paketlerinin kurulum veya açılış testleri tamamlandı. Windows’ta 1.7.0’dan yükseltme sırasında yer imleri ve ayarlar doğrulandı.
+
+          ChatGPT düğmesi, sitenin yayımladığı denetim kimliğini kullanan bir test sayfasında doğrulandı. Oturum açmadan erişilen canlı yan çubuk da sınandı.
+
+          macOS paketlerinde Apple Developer ID imzası ve notarizasyon bulunmuyor.
+
+          Paket ve kaynak arşivi özetleri SHA256SUMS dosyasındadır.
+          NOTES
+          gh release create v2.0.0 "$RUNNER_TEMP/aryel-release/"* --target "$VERIFIED_SHA" --draft --prerelease --title 'Aryel Masaüstü 2.0.0 — test adayı' --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release view v2.0.0 --json isDraft,assets | jq -e '.isDraft and (.assets | length == 7)'
