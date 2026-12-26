@@ -67,7 +67,7 @@ function fixture() {
     const animate = Element.prototype.animate;
     Element.prototype.animate = function (frames, timing) {
       const motion = animate.call(this, frames, timing);
-      if (this.classList.contains('tab')) motion.pause();
+      if (this.id === 'tabs' || this.classList.contains('tab')) motion.pause();
       return motion;
     };
   }
@@ -228,6 +228,38 @@ async function check(label, callback) {
       assert.ok(motion.clickable && motion.inaccessibleGhost && motion.sameNode, JSON.stringify(motion));
       await page.getByRole('tab', { name: 'Okuma listesi ve notlar' }).click();
       assert.equal(await page.getByRole('tab', { name: 'Okuma listesi ve notlar' }).getAttribute('aria-selected'), 'true');
+    });
+    await check('closing the immediate left neighbour keeps the active last tab visible and clickable', async () => {
+      for (const width of [1280, 640]) {
+        await page.setViewportSize({ width, height: 720 });
+        await page.reload();
+        const active = page.locator('#tabs [data-id="read"]');
+        await active.locator('.tab-go').click();
+        const initial = await active.boundingBox();
+        await page.locator('#tabs [data-id="news"] .tab-close').click();
+        const frames = await active.evaluate(tab => {
+          const strip = tab.parentElement;
+          const animations = [...strip.getAnimations(), ...tab.getAnimations()];
+          return [0, .1, .25, .5, .75, 1].map(fraction => {
+            for (const animation of animations) animation.currentTime = fraction * animation.effect.getTiming().duration;
+            const rect = tab.getBoundingClientRect();
+            const close = tab.querySelector('.tab-close').getBoundingClientRect();
+            return {
+              left: rect.left, right: rect.right, edge: strip.getBoundingClientRect().right,
+              plus: document.querySelector('#new-tab').getBoundingClientRect().left,
+              hit: tab.contains(document.elementFromPoint(close.x + close.width / 2, close.y + close.height / 2))
+            };
+          });
+        });
+        assert.equal(await active.getAttribute('aria-current'), 'true');
+        assert.ok(Math.abs(frames[0].left - initial.x) < 1);
+        assert.ok(frames[0].left - frames.at(-1).left > 50);
+        for (const [i, frame] of frames.entries()) {
+          assert.ok(frame.hit && frame.right <= frame.edge + .5 && frame.plus >= frame.right, JSON.stringify(frame));
+          if (i) assert.ok(frame.left <= frames[i-1].left + .5);
+        }
+      }
+      await page.setViewportSize({ width: 1280, height: 800 });
     });
     await check('OS reduced-motion cancels an exit in flight and keeps a static loading cue', async () => {
       await page.setViewportSize({ width: 1280, height: 800 });

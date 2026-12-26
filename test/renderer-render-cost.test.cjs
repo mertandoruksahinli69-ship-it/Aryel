@@ -33,7 +33,7 @@ function runTabWorkload(text) {
     };
   }
   const context = {
-    orderedTabs: [], tabs: new Map(), document: {},
+    orderedTabs: [], stripMotion: null, tabs: new Map(), document: {},
     els: {
       tabs: {
         get children() { reads++; return children; },

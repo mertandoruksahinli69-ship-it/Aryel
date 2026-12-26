@@ -47,6 +47,8 @@ const dateLong = new Intl.DateTimeFormat('tr-TR', { weekday: 'long', day: 'numer
 const panel = { kind: '', page: '', query: '', range: 'all', folder: undefined, offset: 0, editor: null, list: null, key: '', token: 0 };
 let state;
 let orderedTabs = [];
+let stripMotion;
+const tabMoveTiming = { duration: 260, easing: 'cubic-bezier(.35,.1,.35,1)', fill: 'backwards' };
 let draggingTab = null;
 let addressEdited = false;
 let suggestionList = [];
@@ -237,6 +239,7 @@ function reducedMotion() {
 }
 
 function stopChromeMotion() {
+  stripMotion?.cancel();
   for (const tab of tabs.values()) {
     tab.motion?.cancel();
     tab.element.classList.remove('opening');
@@ -343,6 +346,7 @@ function renderTabs(items, switched) {
   const before = animate ? new Map([...tabs].map(([id, tab]) => [id, tab.element.getBoundingClientRect()])) : null;
   const viewport = animate ? els.tabs.getBoundingClientRect() : null;
   if (reordered || reducedMotion()) {
+    stripMotion?.cancel();
     for (const tab of tabs.values()) {
       tab.motion?.cancel();
       if (reordered) tab.element.classList.remove('opening');
@@ -413,6 +417,18 @@ function renderTabs(items, switched) {
   }
   if (before) {
     const positions = [...tabs].map(([id, tab]) => [id, tab, tab.element.getBoundingClientRect()]);
+    // The scrollport would otherwise clip the last surviving tab at its old
+    // position. Reserve the lost width without stretching the final flex items.
+    // This also keeps the adjacent new-tab button in step with the strip.
+    const lostWidth = viewport.width - els.tabs.getBoundingClientRect().width;
+    if (lostWidth > .5) {
+      const padding = parseFloat(getComputedStyle(els.tabs).paddingRight);
+      stripMotion = els.tabs.animate([
+        { paddingRight: padding + lostWidth + 'px' },
+        { paddingRight: padding + 'px' }
+      ], tabMoveTiming);
+      stripMotion.currentTime = 0;
+    }
     for (const [id, tab, final] of positions) {
       const initial = before.get(id);
       if (!initial?.width || !final.width) continue;
@@ -423,7 +439,7 @@ function renderTabs(items, switched) {
       tab.motion = tab.element.animate([
         { transform: 'translate(' + dx + 'px,' + dy + 'px) scaleX(' + scale + ')', transformOrigin: 'left center' },
         { transform: 'none', transformOrigin: 'left center' }
-      ], { duration: 240, easing: 'cubic-bezier(.25,.35,.4,1)', fill: 'backwards' });
+      ], tabMoveTiming);
       // Paint the previous visual position even before the animation's first frame.
       tab.motion.currentTime = 0;
     }
