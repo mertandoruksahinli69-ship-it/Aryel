@@ -442,7 +442,7 @@ class BrowserManager {
       }
       case 'navigate.back': return surface.back(-1);
       case 'navigate.forward': return surface.back(1);
-      case 'navigate.reload': return surface.reload();
+      case 'navigate.reload': return surface.reload(active, value.bypassCache === true);
       case 'navigate.stop': return surface.stop();
       case 'navigate.retry': return surface.reload();
       case 'navigate.home': return surface.navigateTab(active, surface.state.settings.homepage || HOME);
@@ -487,6 +487,14 @@ class BrowserManager {
       case 'extensions.center': return Boolean(surface.addTab(SITE + '/eklentiler/'));
       case 'extensions.store': return typeof value.browser === 'string' && Object.hasOwn(STORES, value.browser)
         ? Boolean(surface.addTab(STORES[value.browser])) : false;
+      case 'extensions.pause-tab': {
+        if (!active || active.id !== value.id || active.pending || active.error ||
+            webUrl(active.url)?.origin !== value.origin) return false;
+        const contents = surface.activeView();
+        if (!surface.site.nativeExtensions.pauseForTab(contents, value.origin, value.pause)) return false;
+        surface.changed('extensions');
+        return true;
+      }
       case 'extensions.toggle': {
         const key = surface.site.nativeExtensions.settingFor(value.id);
         if (key) return typeof value.enabled === 'boolean' && this.updateSetting(surface, { key, value: value.enabled });

@@ -247,3 +247,27 @@ test('SDK and attribution rules are scoped to third-party resources and match DN
   assert.equal(request('https://example.org/static/pagead.js?v=1', 'script'), true);
   assert.equal(request('https://example.org/static/threads.js', 'script'), false);
 });
+
+test('pausing protection is limited to one tab and ends on a change of origin', () => {
+  const { AryelExtensions } = require('../src/aryel-extensions.cjs');
+  const engine = new AryelExtensions({ state: { settings: { adBlock: true } } });
+  let url = 'https://app.example.org/a';
+  const makeTab = () => ({ isDestroyed: () => false, getURL: () => url });
+  const tab = makeTab(), sibling = makeTab();
+  const styles = [];
+  engine.entries[0].runtime = { blocks: () => true, documentReady: (_, enabled) => styles.push(enabled) };
+  const blocked = webContents => engine.blocks({ webContents, referrer: 'https://app.example.org/' });
+  assert.equal(engine.pauseForTab(tab, 'https://other.example.org', true), false);
+  assert.ok(engine.pauseForTab(tab, 'https://app.example.org', true));
+  assert.equal(blocked(tab), false);
+  assert.equal(blocked(sibling), true);
+  assert.equal(blocked(undefined), true);
+  url = 'https://app.example.org/b';
+  assert.equal(blocked(tab), false);
+  url = 'https://app.example.org:9443/';
+  engine.documentReady(tab);
+  assert.equal(blocked(tab), true);
+  url = 'https://app.example.org/';
+  assert.equal(blocked(tab), true);
+  assert.deepEqual(styles, [false, true]);
+});

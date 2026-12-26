@@ -36,6 +36,7 @@ const shortcutPairs = [
   ['Yeni sekme', 'Ctrl+T'], ['Sekmeyi kapat', 'Ctrl+W'], ['Kapanan sekmeyi aç', 'Ctrl+Shift+T'],
   ['Sekmeler arasında geç', 'Ctrl+Tab'], ['Bir sekmeye geç', 'Ctrl+1…8'], ['Son sekmeye geç', 'Ctrl+9'],
   ['Adres çubuğuna geç', 'Ctrl+L'], ['Geri / ileri', 'Alt+← / Alt+→'], ['Sayfayı yenile', 'Ctrl+R'],
+  ['Önbelleği kullanmadan yenile', 'Ctrl+Shift+R / Ctrl+F5'],
   ['Sayfada bul', 'Ctrl+F'], ['Yakınlaştır / uzaklaştır', 'Ctrl++ / Ctrl+− / Ctrl+Fare tekerleği'], ['Yakınlaştırmayı sıfırla', 'Ctrl+0'],
   ['Yer imi ekle', 'Ctrl+D'], ['Yer imleri', 'Ctrl+Shift+B'], ['Geçmiş', 'Ctrl+H'], ['İndirmeler', 'Ctrl+J'],
   ['Gizli pencere', 'Ctrl+Shift+N'], ['Tam ekran', 'F11']
@@ -568,6 +569,11 @@ function update(next) {
     closeFind(false);
   }
   if (!active) return;
+  const shield = $('#protection');
+  const paused = active.protectionPaused || !state.settings.adBlock;
+  shield.classList.toggle('off', paused);
+  titled(shield, active.protectionPaused ? 'Bu sekmede reklam koruması duraklatıldı' :
+    paused ? 'Reklam koruması kapalı' : 'Reklam koruması');
   renderTabs(state.tabs, switched);
   if (!addressEdited && (urlChanged || switched || document.activeElement !== els.address)) {
     els.address.value = active.home ? '' : active.url;
@@ -922,7 +928,7 @@ function panelKey() {
   const selected = panel.editor ? 'editor:' + (panel.editor.draft.id || 'new') + ':' + panel.editor.type : '';
   if (kind === 'history') return [kind, state.revision.history, state.recent.map(tab => tab.id).join(','), query, range, offset, selected].join('|');
   if (kind === 'bookmarks' || kind === 'downloads') return [kind, state.revision[kind], query, folder, offset, selected].join('|');
-  if (kind === 'extensions') return kind + '|' + state.revision.extensions;
+  if (kind === 'extensions') return [kind, active?.id, active?.url, active?.protectionPaused, state.revision.extensions].join('|');
   if (kind === 'pins') return kind + '|' + state.revision.pins;
   if (kind === 'split') return JSON.stringify([kind, state.active?.id, state.split?.mode]);
   if (kind === 'passwords') return [kind, state.revision.passwords, selected, active?.url, active?.loading, active?.error?.code].join('|');
@@ -1318,6 +1324,19 @@ function renderExtensions(entries) {
     const toggle = button(item.active ? 'Devre dışı bırak' : 'Etkinleştir', item.active ? 'pause' : 'play',
       () => runBusy(toggle, 'extensions.toggle', { id: item.id, enabled: !item.active }));
     controls.append(toggle);
+    const active = state.active;
+    if (item.id === 'aryel-ad-blocker' && item.active && !active?.error && /^https?:\/\//i.test(active?.url)) {
+      const origin = new URL(active.url).origin;
+      const pause = !active.protectionPaused;
+      const siteToggle = button(pause ? 'Bu sekmede duraklat' : 'Korumayı sürdür', pause ? 'pause' : 'play', async () => {
+        if (await runBusy(siteToggle, 'extensions.pause-tab', { id: active.id, origin, pause })) {
+          showToast('Değişiklik uygulandı. Gerekirse sayfayı yenile.');
+        }
+      });
+      title.append(node('p', 'section-note', origin + (pause ? ' · Koruma açık' : ' · Bu sekmede koruma duraklatıldı')));
+      controls.append(siteToggle);
+      controls.append(button('Önbelleksiz yenile', 'reload', () => command('navigate.reload', { bypassCache: true })));
+    }
     for (const [kind, label, icon] of [['action', 'Eklentiyi aç', 'external'], ['options', 'Eklenti ayarları', 'sliders']]) {
       if (!item[kind]) continue;
       const launch = button(label, icon, async () => {

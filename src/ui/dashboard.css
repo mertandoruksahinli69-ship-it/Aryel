@@ -552,6 +552,8 @@ body[data-private="true"] #home-settings { display: none; }
 .profile-button span {border-radius:50%;width:22px;height:22px;background:var(--accent-soft);color:var(--accent)}
 #profile-button {order:-1}
 #protection {color:var(--accent)}
+#protection.off {color:var(--muted)}
+#protection.off::after {content:"";position:absolute;width:20px;height:2px;background:currentColor;transform:rotate(-45deg)}
 #address-form {height:32px;border-radius:18px;max-width:1390px;margin-inline:auto}
 #address {font-size:14px}
 #address-form .engine-picker {order:-1;border-radius:14px;background:var(--item)}
