@@ -337,6 +337,7 @@ class BrowserSurface {
         back: contents?.navigationHistory.canGoBack() ?? false,
         forward: contents?.navigationHistory.canGoForward() ?? false,
         zoom: Math.round((contents?.getZoomFactor() || 1) * 100),
+        protectionPaused: this.site.nativeExtensions.isPaused(contents),
         protocol: parsed?.protocol ?? (active.extensionId ? 'chrome-extension:' : ''),
         encrypted: parsed?.protocol === 'https:' && !active.error && !active.pending &&
           webUrl(contents?.getURL())?.protocol === 'https:',
@@ -806,7 +807,7 @@ class BrowserSurface {
     this.changed(undefined, true);
   }
 
-  reload(tab = this.active) {
+  reload(tab = this.active, bypassCache = false) {
     if (!tab || tab.url === HOME && !tab.pending) return;
     if (tab.error) {
       const url = tab.url;
@@ -815,8 +816,9 @@ class BrowserSurface {
       return;
     }
     const contents = tabContents(tab);
-    if (contents) contents.reload();
-    else this.openView(tab);
+    if (!contents) this.openView(tab);
+    else if (bypassCache) contents.reloadIgnoringCache();
+    else contents.reload();
   }
 
   back(direction) {
@@ -1379,7 +1381,7 @@ class BrowserSurface {
       if (key === 'd' && this.active && webUrl(this.active.url)) action = () => this.manager.bookmarkCurrent(this);
       if (key === 'f' && this.activeView()) action = () => this.focusChrome('find');
       if (key === 'n' && input.shift) action = () => this.manager.openPrivate(this);
-      if (key === 'r') action = () => this.reload();
+      if (key === 'r') action = () => this.reload(this.active, input.shift);
       if (key === '0') action = () => this.zoom(0);
       if (key === '=' || key === '+') action = () => this.zoom(10);
       if (key === '-') action = () => this.zoom(-10);
@@ -1389,7 +1391,7 @@ class BrowserSurface {
       };
       if (/^[1-9]$/.test(key)) action = () => this.activate(this.tabs[key === '9' ? this.tabs.length - 1 : Number(key) - 1]);
     }
-    if (key === 'f5') action = () => this.reload();
+    if (key === 'f5') action = () => this.reload(this.active, ctrl || input.shift);
     if (key === 'f6') action = () => this.focusChrome('address.focus');
     if (ctrl && input.shift && key === 'u') action = () => this.pickPageFile();
     if (key === 'f11') action = () => { if (!input.isAutoRepeat) this.toggleFullscreen(); };

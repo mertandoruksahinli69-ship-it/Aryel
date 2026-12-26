@@ -464,6 +464,10 @@ async function run() {
     await readyAt(page, first);
     await page.locator('#reload').click();
     await readyAt(page, first);
+    const hardReload = web.waitForEvent('domcontentloaded');
+    await nativeKey(first, 'F5', true);
+    await hardReload;
+    await readyAt(page, first);
     const pending = origin + '/delay';
     assert.equal(await command(page, 'navigate', { value: pending }), 'web');
     await until(async () => (await getState(page)).active.loading, 'start loading');
@@ -1315,6 +1319,15 @@ async function run() {
     await adBlocker.getByRole('button', { name: 'Devre dışı bırak' }).waitFor();
     assert.equal(await adBlocker.getByRole('button', { name: 'Eklentiyi kaldır' }).count(), 0);
     assert.equal((await getState(page)).settings.adBlock, true);
+    assert.equal(await command(page, 'extensions.pause-tab', {
+      id: (await getState(page)).active.id, origin: 'https://example.test', pause: true
+    }), false);
+    await adBlocker.getByText('Bu sekmede duraklat', { exact: true }).click();
+    await adBlocker.getByText('Korumayı sürdür', { exact: true }).waitFor();
+    assert.equal(await canLoad(player, adUrl), true);
+    assert.equal((await getState(page)).settings.adBlock, true);
+    await adBlocker.getByText('Korumayı sürdür', { exact: true }).click();
+    await until(async () => !(await getState(page)).active.protectionPaused, 'protection restored');
     await page.locator('#close-panel').click();
     assert.equal(await canLoad(player, adUrl), false);
     assert.equal(await canLoad(player, videoUrl), true);
