@@ -6,7 +6,7 @@ const clockCities = [
   ['Sydney', 'Australia/Sydney'], ['New York', 'America/New_York']
 ];
 const dashboardClock = [];
-const dashboardTimer = { duration: 600, remaining: 600, end: 0 };
+const dashboardTimer = { duration: 1500, remaining: 1500, end: 0 };
 const migrationReports = new Map();
 let dashboardKey = '';
 let dashboardBookmarksKey = '';
@@ -83,13 +83,48 @@ function setupDashboard() {
       renderPrograms(state);
     });
   }
+  $('#new-task').onclick = () => {
+    $('#task-form').hidden = false;
+    $('#new-task').hidden = true;
+    $('#task-input').focus();
+  };
+  $('#more-tools').onclick = event => {
+    const show = $('.lake-card').hidden;
+    $('.lake-card').hidden = !show;
+    $('[aria-labelledby="programs-heading"]').hidden = !show;
+    $('[aria-labelledby="home-bookmarks-heading"]').hidden = !show;
+    event.currentTarget.setAttribute('aria-expanded', String(show));
+    if (show && !state.settings.toolsVisible) $('#toggle-tools').click();
+  };
+  $('[aria-labelledby="home-bookmarks-heading"]').hidden = true;
+  const form = $('#shortcut-form');
+  form.onreset = () => { form.hidden = true; };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const [name, link] = form.elements;
+    const url = new URL(link.value);
+    if (!name.value.trim() || !['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+      return showToast('Ad ve geçerli bir HTTP veya HTTPS adresi girin.');
+    const value = [{ title: name.value.trim(), url: url.href }, ...state.settings.shortcuts.filter(i => i.url !== url.href)];
+    if (await command('settings.update', { key: 'shortcuts', value })) form.reset();
+  };
+  const city = $('#city');
+  command('weather.cities').then(names => {
+    for (const name of Array.isArray(names) ? names : []) city.add(new Option(name, name));
+    updateWeather();
+  });
+  city.onchange = () => command('settings.update', { key: 'city', value: city.value });
   $('#task-form').addEventListener('submit', async event => {
     event.preventDefault();
     const input = $('#task-input');
     const label = input.value.trim();
     if (!label) return;
     const added = await runBusy(event.currentTarget.querySelector('button'), 'home.task', { action: 'add', label });
-    if (added && input.value.trim() === label) input.value = '';
+    if (added && input.value.trim() === label) {
+      input.value = '';
+      $('#task-form').hidden = true;
+      $('#new-task').hidden = false;
+    }
   });
   document.addEventListener('visibilitychange', refreshDashboardWake);
   $('#timer-run').addEventListener('click', () => {
@@ -107,7 +142,7 @@ function setupDashboard() {
   for (const item of document.querySelectorAll('[data-timer-mode]')) {
     item.addEventListener('click', () => {
       for (const option of document.querySelectorAll('[data-timer-mode]')) option.setAttribute('aria-pressed', String(option === item));
-      resetDashboardTimer(item.dataset.timerMode === 'focus' ? 600 : 300);
+      resetDashboardTimer(item.dataset.timerMode === 'focus' ? 1500 : 300);
     });
   }
 }
@@ -233,6 +268,8 @@ async function refreshBookmarkBar() {
   if (openBookmarkBranch || $('#bookmark-bar').hidden || !result) return;
   dashboardBookmarksKey = key;
   bookmarkBarTotal = result.total;
+  $('#bookmark-help').hidden = Boolean(result.total);
+  $('#bookmark-bar').classList.toggle('empty-bar', !result.total);
   const focused = document.activeElement?.dataset.bookmarkId;
   const controls = result.entries.map(item => {
     const control = toolbarBookmark(item, (folder, origin) => {
@@ -265,7 +302,32 @@ async function showBookmarkBranch(mode, parent, offset, origin) {
   }
 }
 
+let weatherKey;
+function updateWeather() {
+  if (!state || state.private || !state.active?.home || !state.welcomed || $('#city').options.length < 2) return;
+  $('#weather').hidden = false;
+  const city = state.settings.city;
+  const key = city + '/' + Math.floor(Date.now() / 1800000);
+  if (key === weatherKey) return;
+  weatherKey = key;
+  $('#city').value = city;
+  const output = $('#forecast');
+  output.textContent = city ? 'Güncelleniyor…' : 'Şehir seçin';
+  if (!city) return;
+  command('weather.read', { city }).then(data => {
+    if (weatherKey !== key) return;
+    if (!data) return output.replaceChildren(button('Tekrar dene', 'reload', () => {
+      weatherKey = ''; updateWeather();
+    }, 'dash-text-button'));
+    const [temp, high, low, code] = data;
+    const symbol = code === 0 ? '☀' : code <= 3 ? '⛅' : code < 50 ? '☁' : code >= 71 && code <= 77 ? '❄' : '☂';
+    const source = button('Open-Meteo', null, () => visit('https://open-meteo.com/', true), 'dash-text-button');
+    output.replaceChildren(node('strong', '', symbol + '  ' + temp + '°C'), node('span', '', '↑' + high + '°   ↓' + low + '°'), source);
+  });
+}
+
 function renderDashboard(next) {
+  updateWeather();
   const wall = next.private ? 'plain' : next.settings.wallpaper;
   document.documentElement.dataset.style = next.settings.style;
   document.documentElement.dataset.desktopBackdrop = String(next.desktopBackdrop);
@@ -307,17 +369,18 @@ function renderDashboard(next) {
   const enabled = Boolean(normalHome && !waiting && next.settings.toolsVisible);
   $('#dashboard-tools').hidden = !next.settings.toolsVisible;
   $('#toggle-tools').setAttribute('aria-expanded', String(next.settings.toolsVisible));
+  $('#toggle-tools').setAttribute('aria-label', next.settings.toolsVisible ? 'Gizle' : 'Göster');
   $('#toggle-tools').textContent = next.settings.toolsVisible ? 'Gizle' : 'Göster';
   if (dashboardToolsVisible !== enabled) {
     dashboardToolsVisible = enabled;
     refreshDashboardWake();
   }
 
-  const key = home && next.profile.id + '/' + home.key;
+  const key = home && next.profile.id + '/' + home.key + JSON.stringify(next.settings.shortcuts);
   if (!normalHome || !home || dashboardKey === key) return;
   dashboardKey = key;
   $('#quick-heading').textContent = home.historyCount ? 'Sık ziyaret edilenler' : 'Hızlı erişim';
-  renderQuickLinks(home.frequent);
+  renderQuickLinks(home.frequent.slice(0, home.historyCount ? 8 : 4));
   const bookmarks = bookmarkButtons(home.bookmarks);
   $('#home-bookmarks').replaceChildren(...(bookmarks.length ? bookmarks :
     [node('p', 'dash-empty', 'Adres çubuğundaki yıldızla yer imi ekleyebilirsin.')]));
@@ -341,7 +404,7 @@ function renderNaturePhoto(next) {
 function renderDashboardTasks(items) {
   const list = $('#dashboard-tasks');
   if (!items.length) {
-    list.replaceChildren(node('p', 'dash-empty', 'Henüz görev yok.'));
+    list.replaceChildren(node('p', 'task-art', '✓'));
     return;
   }
   list.replaceChildren(...items.map(item => {

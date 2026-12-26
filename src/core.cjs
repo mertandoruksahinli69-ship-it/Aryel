@@ -39,8 +39,8 @@ const SEARCH = Object.freeze({
 const QUICK_LINKS = [
   { title: 'Vikipedi', url: 'https://tr.wikipedia.org/', color: 'stone', letter: 'W' },
   { title: 'YouTube', url: 'https://www.youtube.com/', color: 'red', icon: 'play' },
-  { title: 'GitHub', url: 'https://github.com/', color: 'violet', icon: 'code' },
-  { title: 'DuckDuckGo', url: 'https://duckduckgo.com/', color: 'orange', icon: 'search' },
+  { title: 'Reddit', url: 'https://www.reddit.com/', color: 'orange', letter: 'R' },
+  { title: 'Aryel Eklentileri', url: 'https://aryel-browser.mertandoruk2947.chatgpt.site/eklentiler/', icon: 'puzzle' },
   { title: 'Google', url: 'https://www.google.com/', color: 'stone', letter: 'G' },
   { title: 'OpenStreetMap', url: 'https://www.openstreetmap.org/', color: 'stone', letter: 'O' },
   { title: 'Wikimedia Commons', url: 'https://commons.wikimedia.org/', color: 'violet', letter: 'C' },
@@ -150,7 +150,7 @@ function defaultSettings() {
     theme: 'dark', search: 'duckduckgo', homepage: '', startup: 'restore', motion: 'system',
     downloadPath: '', askDownload: false, permissionMode: 'ask', adBlock: true, memorySaver: false, resourceMode: '',
     autofillPasswords: true, offerSavePasswords: true,
-    style: 'mono', wallpaper: 'plain', appearanceGeneration: 1, toolsVisible: true, programFavorites: []
+    style: 'mono', wallpaper: 'plain', appearanceGeneration: 1, toolsVisible: true, city: '', shortcuts: [], programFavorites: []
   };
 }
 
@@ -175,6 +175,10 @@ function settingsOf(raw) {
     offerSavePasswords: raw.offerSavePasswords !== false,
     style: !previousDefault && typeof raw.style === 'string' && Object.hasOwn(STYLES, raw.style) ? raw.style : defaults.style,
     wallpaper: !previousDefault && typeof raw.wallpaper === 'string' && Object.hasOwn(WALLPAPERS, raw.wallpaper) ? raw.wallpaper : defaults.wallpaper,
+    city: text(raw.city, 48),
+    shortcuts: Array.isArray(raw.shortcuts) ? raw.shortcuts.slice(0, 8)
+      .map(item => ({ title: text(item?.title, 45), url: bookmarkUrl(item?.url) }))
+      .filter(item => item.title && item.url) : [],
     toolsVisible: raw.toolsVisible !== false,
     programFavorites: Array.isArray(raw.programFavorites) ? PROGRAMS.map(program => program.id)
       .filter(id => raw.programFavorites.includes(id)) : defaults.programFavorites

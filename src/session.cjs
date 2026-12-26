@@ -126,10 +126,30 @@ class SiteSession {
     return process.platform === 'win32' ? value.toLowerCase() : value;
   }
 
+  batchDownload(lines) {
+    if (typeof lines !== 'string' || lines.length > 24000 || this.owner.closed) return 0;
+    const urls = [...new Set(lines.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+      .map(line => webUrl(line)?.href))];
+    if (!urls.length || urls.includes(undefined) || urls.length > 10) return 0;
+    // An unmounted, blank view owns manual downloads even on the new tab page.
+    // No page script runs in it and it uses this profile's session only.
+    if (!this.batchView || this.batchView.webContents.isDestroyed()) {
+      const { WebContentsView } = require('electron');
+      this.batchView = new WebContentsView({ webPreferences: {
+        session: this.session, sandbox: true, nodeIntegration: false, contextIsolation: true
+      } });
+    }
+    for (const url of urls) this.batchView.webContents.downloadURL(url);
+    return urls.length;
+  }
+
   onDownload(event, item, contents) {
     const { owner } = this;
     const tab = owner.tabs.find(entry => entry.view?.webContents === contents);
-    if (!tab || owner.closed || owner.win.isDestroyed() || !owner.isForeground(contents) || this.pendingDownload) {
+    const manual = Boolean(contents && contents === this.batchView?.webContents);
+    this.waiting ??= new Set();
+    if (owner.closed || owner.win.isDestroyed() || (!manual && (!tab || !owner.isForeground(contents))) ||
+        this.waiting.size >= 10 || (this.pendingDownload && !manual && this.pendingDownload.contents !== contents)) {
       event.preventDefault();
       return;
     }
@@ -151,10 +171,10 @@ class SiteSession {
     }
 
     const gate = {
-      item, tab, contents, name, staging, askDownload, page: contents.getURL(), url: webUrl(item.getURL())?.href || '', received: 0,
+      manual, item, tab, contents, name, staging, askDownload, page: contents.getURL(), url: webUrl(item.getURL())?.href || '', received: 0,
       total: Math.max(0, item.getTotalBytes()), done: null, record: null, target: '', rejected: false, finishing: false
     };
-    this.pendingDownload = gate;
+    this.waiting.add(gate);
     const rejectForPage = () => this.rejectDownload(gate);
     const navigation = event => {
       if (event.isMainFrame && (!event.isSameDocument || event.url !== gate.page)) rejectForPage();
@@ -180,15 +200,25 @@ class SiteSession {
       if (gate.record) void this.finishDownload(gate);
       else if (state !== 'completed' || gate.rejected) this.rejectDownload(gate);
     });
+    this.nextDownload();
+  }
+
+  nextDownload() {
+    if (this.pendingDownload || !this.waiting.size) return;
+    const gate = this.waiting.values().next().value;
+    this.waiting.delete(gate);
+    this.pendingDownload = gate;
+    const { owner } = this;
     void this.prepareDownload(gate).catch(() => {
       this.rejectDownload(gate);
       if (!owner.win.isDestroyed()) owner.notify('İndirme hazırlanamadı.');
-    });
+    }).finally(() => this.nextDownload());
   }
 
   rejectDownload(gate) {
     if (gate.rejected) return;
     gate.rejected = true;
+    this.waiting.delete(gate);
     if (this.pendingDownload === gate) this.pendingDownload = null;
     gate.releaseContents?.();
     try { if (gate.done === null) gate.item.cancel(); } catch { /* Item already gone. */ }
@@ -203,10 +233,11 @@ class SiteSession {
     const { owner } = this;
     const { tab, contents, item, name } = gate;
     const settings = owner.state.settings;
-    const host = owner.tabWindow(tab);
+    const host = gate.manual ? owner.win : owner.tabWindow(tab);
     const valid = () => !gate.rejected && this.pendingDownload === gate && !owner.closed && !owner.win.isDestroyed()
-      && !host.isDestroyed() && owner.tabWindow(tab) === host && !contents.isDestroyed()
-      && owner.isForeground(contents) && contents.getURL() === gate.page;
+      && !host.isDestroyed() && !contents.isDestroyed()
+      && (gate.manual ? contents === this.batchView?.webContents : owner.tabWindow(tab) === host && owner.isForeground(contents))
+      && contents.getURL() === gate.page;
     if (!valid()) return this.rejectDownload(gate);
 
     const directory = settings.downloadPath || app.getPath('downloads');
@@ -376,11 +407,13 @@ class SiteSession {
     this.session.removeListener('will-download', this.onDownload);
     if (!this.owner.isPrivate) this.session.cookies.removeListener('changed', this.onCookieChanged);
     clearTimeout(this.cookieTimer);
+    for (const gate of this.waiting || []) this.rejectDownload(gate);
     if (this.pendingDownload) this.rejectDownload(this.pendingDownload);
     for (const { item, done } of this.downloads.values()) {
       try { if (done === null) item.cancel(); } catch { /* Item already gone. */ }
     }
     this.downloads.clear();
+    if (this.batchView && !this.batchView.webContents.isDestroyed()) this.batchView.webContents.close();
     this.session.setPermissionRequestHandler(null);
     this.session.setPermissionCheckHandler(null);
     this.setAdBlocking(false);

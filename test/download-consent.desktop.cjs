@@ -36,6 +36,7 @@ function attachment(response, name, contents = payload) {
   }));
   let postCalls = 0;
   const server = http.createServer((request, response) => {
+    if (request.url.startsWith('/batch')) return attachment(response, 'batch.txt', request.url);
     if (request.url === '/payload') return attachment(response, 'payload.txt');
     if (request.url === '/post' && request.method === 'POST') {
       postCalls++;
@@ -90,6 +91,17 @@ function attachment(response, name, contents = payload) {
     await waitFor(async () => await fs.readFile(path.join(downloads, 'posted.txt'), 'utf8').catch(() => '') === 'test=original',
       'original POST response');
     assert.equal(postCalls, 1);
+    const batch = lines => window.evaluate(lines => window.aryel.command('download.batch', { lines }), lines);
+    assert.equal((await batch(address + 'batch0\nfile:///invalid')).value, 0);
+    assert.equal((await batch(Array.from({length:11}, (_,i) => address + 'batch' + i).join('\n'))).value, 0);
+    await window.locator('#downloads-button').click();
+    await window.getByText('Çoklu indirme', { exact: true }).click();
+    await window.getByLabel('İndirme bağlantıları').fill([1,2,1].map(i => address + 'batch' + i).join('\n'));
+    await window.getByText('İndirmeleri başlat', { exact: true }).click();
+    await waitFor(async () => (await fs.readdir(downloads)).includes('batch (2).txt'), 'batch downloads');
+    const bytes = await Promise.all(['batch.txt', 'batch (2).txt'].map(name => fs.readFile(path.join(downloads, name), 'utf8')));
+    assert.deepEqual(bytes.sort(), ['/batch1', '/batch2']);
+    console.log('PASS multiple same-name downloads and batch validation');
     assert.equal(added, 0);
     console.log('PASS a POST attachment uses the original response, not a replay');
   } finally {

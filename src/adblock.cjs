@@ -152,6 +152,39 @@ function source(fields, details, Request) {
   return parsed;
 }
 
+// Additional cross-site ad delivery, SDK telemetry and attribution endpoints.
+// Do not block first-party management consoles, document loads or exception rules.
+const measurementHosts = new Set([
+  'doubleclick.net', 'adservice.google.com', 'googlesyndication.com', 'googleadservices.com', 'click.googleanalytics.com',
+  'analyticsengine.s3.amazonaws.com', 'analytics.s3.amazonaws.com', 'unityads.unity3d.com',
+  'ads.youtube.com', 'ads.twitter.com', 'ads-api.twitter.com', 'ads.pinterest.com', 'an.facebook.com',
+  'ads.tiktok.com', 'ads-sg.tiktok.com', 'ads-api.tiktok.com', 'business-api.tiktok.com', 'log.byteoversea.com',
+  'ads.yahoo.com', 'gemini.yahoo.com', 'adtech.yahooinc.com', 'metrika.yandex.ru', 'partnerads.ysm.yahoo.com', 'udcm.yahoo.com', 'geo.yahoo.com', 'analytics.query.yahoo.com', 'log.fc.yahoo.com',
+  'partnerads-test.ysm.yahoo.net', 'adfstat.yandex.ru', 'appmetrica.yandex.ru', 'offerwall.yandex.net',
+  'api-adservices.apple.com', 'iadsdk.apple.com', 'ads.oppomobile.com', 'adsfs.oppomobile.com',
+  'tracking.miui.com', 'tracking.rus.miui.com', 'api.ad.xiaomi.com', 'data.mistat.xiaomi.com',
+  'data.mistat.rus.xiaomi.com', 'data.mistat.india.xiaomi.com', 'iot-logser.realme.com',
+  'iot-eu-logser.realme.com', 'bdapi-ads.realmemobile.com', 'bdapi-in-ads.realmemobile.com'
+]);
+
+function supplementalBlock(request, initiator) {
+  if (request.type === 'script' && /\/(?:ads|pagead|adsbygoogle)\.js(?:[?#]|$)/i.test(request.url)) return true;
+  if (!request.isThirdParty || !(initiator.sourceHostname || initiator.sourceUrl)) return false;
+  // Avoid exposing the visitor's region to embedded mobile SDK routing
+  // services. Keep native vendor pages, documents and embedded frames intact.
+  if (request.hostname === 'grs.hicloud.com' && ['xhr', 'ping'].includes(request.type)) {
+    const sourceHost = initiator.sourceHostname || webUrl(initiator.sourceUrl)?.hostname;
+    return Boolean(sourceHost && !/(^|\.)(huawei|hicloud|huaweicloud)\.(com|cn)$/.test(sourceHost));
+  }
+  let host = request.hostname;
+  if (host.endsWith('-analytics-events.apple.com')) return true;
+  while (host.includes('.')) {
+    if (measurementHosts.has(host)) return true;
+    host = host.slice(host.indexOf('.') + 1);
+  }
+  return false;
+}
+
 class AdBlocker {
   constructor() {
     this.styles = new WeakMap();
@@ -179,10 +212,12 @@ class AdBlocker {
       const hit = this.assetDecisions.get(key);
       if (hit !== undefined) return hit;
     }
-    const match = filters.engine.match(filters.Request.fromRawDetails({
+    const request = filters.Request.fromRawDetails({
       url, type: resourceType, sourceHostname: initiator.sourceHostname,
       sourceDomain: initiator.sourceDomain, sourceUrl: initiator.sourceUrl
-    })).match;
+    });
+    const result = filters.engine.match(request);
+    const match = result.match || (!result.exception && supplementalBlock(request, initiator));
     if (key) {
       if (this.assetDecisions.size >= maxMemoizedAssets) {
         this.assetDecisions.delete(this.assetDecisions.keys().next().value);

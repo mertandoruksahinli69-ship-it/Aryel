@@ -225,6 +225,9 @@ function renderSearchEngines() {
   }
   for (const select of enginePickers) {
     select.value = state.settings.search;
+    select.parentElement.dataset.engine = select.value;
+    els.homeQuery.placeholder = engineOptions.get(select.value) + ' ile arama yapın veya adres yazın';
+    els.address.placeholder = els.homeQuery.placeholder;
     select.parentElement.title = 'Arama motoru · ' + engineOptions.get(select.value);
   }
 }
@@ -429,15 +432,34 @@ function renderTabs(items, switched) {
 }
 
 function renderQuickLinks(items) {
-  els.home.querySelector('#quick-links').replaceChildren(...items.map(item => {
+  const saved = state.settings.shortcuts || [];
+  const links = [...saved, ...items.filter(item => !saved.some(s => s.url === item.url))].slice(0, 8);
+  const host = els.home.querySelector('#quick-links');
+  host.replaceChildren(...links.map(item => {
     const control = button(item.title, null, () => visit(item.url), 'quick');
     const letter = item.letter || (!item.icon ? Array.from(item.title)[0]?.toLocaleUpperCase('tr-TR') : undefined);
     const badge = node('span', 'quick-icon', letter);
     badge.dataset.color = item.color || 'stone';
-    if (item.icon) badge.append(makeIcon(item.icon));
+    const image = { 'https://tr.wikipedia.org/': 'wiki', 'https://www.youtube.com/': 'youtube',
+      'https://www.reddit.com/': 'reddit', 'https://www.google.com/': 'google',
+      'https://duckduckgo.com/': 'duckduckgo', 'https://aryel-browser.mertandoruk2947.chatgpt.site/eklentiler/': 'icon' }[item.url];
+    if (image) {
+      const logo = node('img');
+      logo.alt = '';
+      logo.src = image + '.png';
+      badge.replaceChildren(logo);
+    } else if (item.icon) badge.append(makeIcon(item.icon));
     control.replaceChildren(badge, node('span', 'quick-label', item.title));
-    return control;
+    if (!saved.includes(item)) return control;
+    const wrapper = node('div', 'saved-link');
+    wrapper.append(control, button('Kısayolu kaldır · ' + item.title, 'close', () =>
+      command('settings.update', { key: 'shortcuts', value: saved.filter(s => s !== item) }), 'icon-button', true));
+    return wrapper;
   }));
+  if (saved.length < 8) host.append(button('Kısayol ekle', 'plus', () => {
+    $('#shortcut-form').hidden = false;
+    $('#shortcut-form input').focus();
+  }, 'icon-button add-shortcut', true));
 }
 
 function renderSplit() {
@@ -784,6 +806,29 @@ function setupPanelTools() {
       listTimer = setTimeout(() => { if (panel.kind === kind) refreshPanel(true); }, 85);
     });
     els.panelTools.append(search);
+  }
+  if (panel.kind === 'downloads') {
+    const form = node('form', 'batch-form');
+    const lines = node('textarea', 'input');
+    lines.maxLength = 24000;
+    lines.placeholder = 'Her satıra bir HTTP veya HTTPS bağlantısı (en fazla 10)';
+    lines.setAttribute('aria-label', 'İndirme bağlantıları');
+    const send = button('İndirmeleri başlat', 'download', null, 'primary-button');
+    send.type = 'submit';
+    form.hidden = true;
+    form.append(lines, send);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const count = await runBusy(send, 'download.batch', { lines: lines.value });
+      if (!count) return showToast('1–10 geçerli HTTP veya HTTPS bağlantısı girin.');
+      form.reset();
+      form.hidden = true;
+      showToast(count + ' dosya istendi.');
+    };
+    els.panelTools.append(button('Çoklu indirme', 'plus', () => {
+      form.hidden = !form.hidden;
+      if (!form.hidden) lines.focus();
+    }), form);
   }
   if (panel.kind === 'history') {
     const filters = [['all', 'Tüm zamanlar'], ['hour', 'Son bir saat'], ['today', 'Bugün'], ['week', 'Son 7 gün'], ['month', 'Son 30 gün']];
@@ -1273,7 +1318,9 @@ function renderExtensions(entries) {
     list.append(itemCard);
   }
   const content = state.private ? [list] : [button('Web’de Eklenti Merkezi', 'external', () => command('extensions.center')), list];
-  els.panelBody.replaceChildren(...content);
+  const stack = node('div', 'extensions-content');
+  stack.append(...content);
+  els.panelBody.replaceChildren(stack);
 }
 
 async function openTaskbarSite(item) {
@@ -1952,6 +1999,7 @@ window.aryel.onSignal(({ kind, value }) => {
       if (state?.active?.home && (state.welcomed || state.private) && !panel.kind && document.activeElement !== els.address) els.homeQuery.focus();
     });
   }
+  if (kind === 'profiles') openPanel('settings', 'profiles');
   if (kind === 'panel') {
     openPanel(value);
     els.panelTools.querySelector('input')?.focus();

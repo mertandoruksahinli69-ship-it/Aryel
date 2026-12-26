@@ -24,7 +24,7 @@ const glyphs = {
   bookmark: '<path d="M6 6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v14l-6-4.4L6 20z"/>',
   star: '<path d="m12 3.8 2.5 5.25 5.8.8-4.2 4.06.98 5.74-5.08-2.74-5.08 2.74.98-5.74-4.2-4.06 5.8-.8z"/>',
   download: '<path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 16.5v3h14v-3"/>',
-  menu: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   lock: '<rect x="6" y="10" width="12" height="10" rx="2"/><path d="M8.5 10V7a3.5 3.5 0 0 1 7 0v3m-3.5 5v2"/>',
   unlock: '<rect x="6" y="10" width="12" height="10" rx="2"/><path d="M8.5 10V7a3.5 3.5 0 0 1 6.4-2m-2.9 10v2"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.7 12h16.6M12 3.5c5 4.4 5 12.6 0 17-5-4.4-5-12.6 0-17Z"/>',

@@ -53,13 +53,13 @@
         <button id="downloads-button" class="icon-button download-tool" type="button" data-panel="downloads" data-icon="download" aria-label="İndirmeler" title="İndirmeler (Ctrl+J)"><span id="downloads-count" hidden></span></button>
         <button id="split-button" class="icon-button extra-tool" type="button" data-panel="split" data-icon="split" aria-label="Bölünmüş görünüm" title="Bölünmüş görünüm"></button>
         <button id="extensions-button" class="icon-button extra-tool" type="button" data-panel="extensions" data-icon="puzzle" aria-label="Eklentiler" title="Eklentiler"></button>
-        <div class="toolbar-divider"></div>
-        <button id="profile-button" class="profile-button" type="button" data-panel="settings" data-page="profiles" aria-label="Profiller" title="Profiller"><span id="profile-letter">K</span></button>
+        <button id="protection" class="icon-button" data-panel="extensions" data-icon="shield" aria-label="Reklam koruması"></button>
+        <button id="profile-button" class="profile-button" type="button" data-command="profile.menu" aria-haspopup="menu" aria-label="Profiller" title="Profiller"><span id="profile-letter">K</span></button>
         <button id="menu-button" class="icon-button" type="button" data-panel="menu" data-icon="menu" aria-label="Aryel menüsü" title="Aryel menüsü" aria-expanded="false"></button>
       </div>
     </div>
     <nav id="bookmark-bar" aria-label="Yer imi çubuğu" hidden>
-      <div id="bookmark-strip"></div>
+      <span id="bookmark-help" hidden>Hızlıca erişmek istediğiniz yer imlerini yer imleri araç çubuğuna yerleştirebilirsiniz.</span><div id="bookmark-strip"></div>
     </nav>
     <div id="suggestions-wrapper" hidden><div id="suggestions" class="suggestions-list" role="listbox" aria-label="Adres önerileri"></div></div>
     <div id="find-bar" hidden>
@@ -80,8 +80,12 @@
         <div class="dashboard">
           <div class="dashboard-header">
             <div class="wordmark"><img src="icon.png" alt="" draggable="false"><h1 id="home-title">Aryel</h1></div>
-            <button id="home-settings" class="soft-button" data-panel="settings" data-page="appearance" type="button" data-prefix-icon="sliders">Özelleştir</button>
+            <button id="home-settings" class="icon-button" data-panel="settings" data-page="appearance" type="button" data-icon="edit" aria-label="Özelleştir" title="Özelleştir"></button>
           </div>
+          <aside id="weather" hidden>
+            <select aria-label="Hava durumu şehri" id="city"><option value="">Hava durumu</option></select>
+            <output id="forecast">Şehir seçin</output>
+          </aside>
           <form id="home-search" role="search" autocomplete="off">
             <i data-icon="search"></i>
             <input id="home-query" maxlength="2200" aria-label="Web’de ara" placeholder="Web’de ara veya bir adres gir" spellcheck="false" autocomplete="off">
@@ -94,6 +98,12 @@
             <section class="dash-section" aria-labelledby="quick-heading">
               <header class="dash-heading"><h2 id="quick-heading">Hızlı erişim</h2><button type="button" class="dash-text-button" data-panel="history">Geçmiş</button></header>
               <div id="quick-links" aria-label="Hızlı bağlantılar"></div>
+              <form id="shortcut-form" hidden>
+                <input class="input" aria-label="Kısayol adı" placeholder="Ad" required maxlength="45">
+                <input class="input" type="url" aria-label="Kısayol adresi" placeholder="https://" required maxlength="2048">
+                <button class="primary-button">Ekle</button>
+                <button class="soft-button" type="reset">Vazgeç</button>
+              </form>
             </section>
             <section class="dash-section" aria-labelledby="home-bookmarks-heading">
               <header class="dash-heading"><h2 id="home-bookmarks-heading">Yer imleri</h2><button type="button" class="dash-text-button" data-panel="bookmarks">Yer imlerini aç</button></header>
@@ -103,9 +113,10 @@
               <header class="dash-heading">
                 <h2 id="tools-heading">Araçlar</h2>
                 <button id="toggle-tools" type="button" class="dash-text-button" aria-controls="dashboard-tools" aria-expanded="true">Gizle</button>
+                <button id="more-tools" class="icon-button" aria-expanded="false" title="Fotoğraflar ve hazır programlar" aria-label="Diğer araçlar">•••</button>
               </header>
               <div id="dashboard-tools">
-                <article class="dash-card lake-card">
+                <article class="dash-card lake-card" hidden>
                   <img id="nature-photo" alt="" loading="lazy">
                   <div class="nature-controls">
                     <button id="nature-prev" type="button" class="icon-button" data-icon="left" aria-label="Önceki doğa fotoğrafı"></button>
@@ -124,11 +135,11 @@
                   <h3>Odak sayacı</h3>
                   <div id="timer-face">
                     <button id="timer-run" class="icon-button" type="button" data-icon="play" aria-label="Sayacı başlat"></button>
-                    <span id="timer-time" role="timer">10:00</span>
+
                   </div>
                   <div id="timer-buttons">
                     <button id="timer-down" class="icon-button" type="button" data-icon="minus" aria-label="Bir dakika azalt"></button>
-                    <button id="timer-reset" class="dash-text-button" type="button">Sıfırla</button>
+                    <button id="timer-reset" class="dash-text-button" type="button" aria-label="Sıfırla" title="Sıfırla"><span id="timer-time" role="timer">25:00</span></button>
                     <button id="timer-up" class="icon-button" type="button" data-icon="plus" aria-label="Bir dakika ekle"></button>
                   </div>
                   <div class="timer-modes">
@@ -138,7 +149,8 @@
                 </article>
                 <article class="dash-card task-card">
                   <h3>Görev listesi</h3>
-                  <form id="task-form" autocomplete="off">
+                  <button class="primary-button" id="new-task" data-prefix-icon="plus">Görev ekle</button>
+                  <form hidden id="task-form" autocomplete="off">
                     <input class="input" id="task-input" maxlength="100" placeholder="Yeni görev" aria-label="Yeni görev" required>
                     <button class="icon-button" type="submit" data-icon="plus" aria-label="Görev ekle" title="Görev ekle"></button>
                   </form>
@@ -146,7 +158,7 @@
                 </article>
               </div>
             </section>
-            <section class="dash-section" aria-labelledby="programs-heading">
+            <section hidden class="dash-section" aria-labelledby="programs-heading">
               <header class="dash-heading programs-heading">
                 <h2 id="programs-heading">Hazır Programlar <small>Beta</small></h2>
                 <label class="program-search">

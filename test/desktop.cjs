@@ -308,7 +308,7 @@ async function run() {
     const coldMs = launched.ms;
     checked('visible desktop startup and working new-tab page (' + coldMs + ' ms)');
     await page.screenshot({ path: path.join(testOutput, 'home-dark.png'), animations: 'disabled' });
-    assert.equal(await page.locator('#quick-links .quick').count(), 8);
+    assert.equal(await page.locator('#quick-links .quick').count(), 4);
     assert.equal(await page.locator('#world-clocks time').count(), 4);
     await page.getByRole('button', { name: 'Mola', exact: true }).click();
     assert.equal(await page.locator('#timer-time').textContent(), '05:00');
@@ -317,10 +317,12 @@ async function run() {
     await page.getByRole('button', { name: 'Sayacı başlat' }).click();
     await page.getByRole('button', { name: 'Sayacı duraklat' }).click();
     await page.getByRole('button', { name: 'Sıfırla' }).click();
+    await page.locator("#new-task").click();
     await page.getByRole('textbox', { name: 'Yeni görev' }).fill('Aryel görev testi');
     await page.getByRole('button', { name: 'Görev ekle' }).click();
     await page.getByRole('checkbox', { name: 'Aryel görev testi' }).check();
     await until(async () => (await getState(page)).home.tasks[0]?.done, 'persistent dashboard task');
+    await page.locator("#more-tools").click();
     await page.getByRole('link', { name: 'Adam Kool · Unsplash' }).waitFor();
     await page.getByRole('button', { name: 'Sonraki doğa fotoğrafı' }).click();
     await page.getByRole('link', { name: 'Intricate Explorer · Unsplash' }).waitFor();
@@ -334,7 +336,7 @@ async function run() {
     await page.locator('#dashboard-tools').waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Göster', exact: true }).click();
     await page.locator('#dashboard-tools').waitFor();
-    checked('home shows eight starting links, live clock cities, a controllable timer, durable tasks, and an applied background');
+    checked('home shows four starting links, live clock cities, a controllable timer, durable tasks, and an applied background');
 
     const programs = page.locator('#home-programs');
     assert.equal(await programs.locator('.program-card:visible').count(), 9);

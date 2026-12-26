@@ -106,11 +106,30 @@ async function run() {
     await web.waitForURL(origin + '/', { timeout: 4500 });
     console.log('PASS stalled builtin:home rail button recovers after a trusted icon click');
 
+    await home.click();
+    await panel.waitFor({ state: 'visible', timeout: 3000 });
+    assert.equal(web.url(), origin + '/');
+    await home.click();
+    await sleep(650);
+    assert.equal(await panel.isVisible(), true);
+    console.log('PASS stalled Home on root opens the collapsed sidebar once without reloading');
+
     async function openFixture(query = '') {
       assert.equal((await command('navigate.url', { url: url + query })).ok, true);
       await web.waitForURL(url + query, { waitUntil: 'domcontentloaded' });
       await command('navigate.focus-page', {});
     }
+    await openFixture('?role');
+    await home.evaluate(button => {
+      const role = document.createElement('div');
+      role.setAttribute('role', 'button');
+      role.dataset.sidebarDestination = button.dataset.sidebarDestination;
+      role.textContent = 'Home';
+      button.replaceWith(role);
+    });
+    await home.click();
+    await web.waitForURL(origin + '/', { timeout: 4500 });
+    console.log('PASS role-based Home recovers the stalled route');
     await openFixture('?spa');
     await home.press('Enter');
     await web.waitForURL(origin + '/');

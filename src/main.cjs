@@ -36,6 +36,8 @@ const customData = isDevTest ? process.env.ARYEL_DEV_DATA_ROOT : '';
 const localAppData = process.platform === 'win32' && process.env.LOCALAPPDATA;
 const dataHome = localAppData && path.isAbsolute(localAppData) ? localAppData : app.getPath('appData');
 const root = customData && path.isAbsolute(customData) ? customData : path.join(dataHome, PRODUCT);
+const cities = { Adana: [37,35.32], Ankara: [39.93,32.86], İstanbul: [41.01,28.98],
+  İzmir: [38.42,27.14], Bursa: [40.19,29.06], Antalya: [36.89,30.71], Berlin: [52.52,13.41], Londra: [51.51,-0.13] };
 const settingsFile = path.join(root, 'profiles.json');
 const contentTypes = {
   '/index.html': 'text/html; charset=utf-8',
@@ -55,6 +57,7 @@ const contentTypes = {
   '/motion-built.js': 'text/javascript; charset=utf-8',
   '/icons.js': 'text/javascript; charset=utf-8',
   '/icon.png': 'image/png',
+  ...Object.fromEntries(['wiki','youtube','reddit','duckduckgo','google'].map(name => ['/' + name + '.png', 'image/png'])),
   '/lake.webp': 'image/webp',
   ...Object.fromEntries(NATURE_PHOTOS.map(({ file }) => ['/' + file, 'image/webp']))
 };
@@ -401,7 +404,7 @@ class BrowserManager {
     }
   }
 
-  execute(surface, command, value) {
+  async execute(surface, command, value) {
     const win = surface.win;
     const active = surface.active;
     const getTab = id => surface.tabs.find(tab => tab.id === id);
@@ -476,6 +479,7 @@ class BrowserManager {
       case 'bookmarks.export': return this.exportFile(surface);
       case 'history.delete': return this.deleteHistory(surface, value.id);
       case 'history.clear': return this.clearHistory(surface, value.range);
+      case 'download.batch': return surface.site.batchDownload(value.lines);
       case 'download.action': return surface.site.downloadAction(text(value.id, 60), value.action);
       case 'extensions.list': return [...surface.site.nativeExtensions.list(), ...(surface.extensions?.list() || [])];
       case 'extensions.install': return surface.extensions?.run(() => surface.extensions.install());
@@ -545,6 +549,28 @@ class BrowserManager {
       case 'pin.shortcut': return this.pinShortcut(surface, value.url, value.icon);
       case 'settings.download-dir': return this.selectDownloads(surface);
       case 'settings.clear-site-data': return this.clearSiteData(surface, value.cacheOnly === true);
+      case 'weather.read': {
+        if (surface.isPrivate || !Object.hasOwn(cities, value.city)) return null;
+        const [latitude, longitude] = cities[value.city];
+        const response = await fetch('https://api.open-meteo.com/v1/forecast?latitude=' + latitude +
+          '&longitude=' + longitude + '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1',
+          { signal: AbortSignal.timeout(6500), redirect: 'error' });
+        if (!response.ok) return null;
+        const {current, daily} = await response.json();
+        const values = [current.temperature_2m, daily.temperature_2m_max[0], daily.temperature_2m_min[0], current.weather_code];
+        return values.every(Number.isFinite) ? values.map(Math.round) : null;
+      }
+      case 'weather.cities': return Object.keys(cities);
+      case 'profile.menu': {
+        const items = surface.isPrivate ? [] : this.index.profiles.map(profile => ({
+          label: profile.name.replaceAll('&', '&&'), type: 'radio', checked: profile.id === surface.profile.id,
+          click: () => this.openNormal(profile.id).catch(() => surface.notify('Profil açılamadı.'))
+        }));
+        if (items.length) items.push({ type: 'separator' });
+        items.push({ label: 'Profilleri yönet', click: () => surface.signal('profiles') });
+        Menu.buildFromTemplate(items).popup({ window: win });
+        return true;
+      }
       case 'profile.open': return this.openNormal(value.id).then(Boolean);
       case 'profile.create': return this.createProfile(surface, value.name);
       case 'profile.rename': return this.renameProfile(surface, value.id, value.name);

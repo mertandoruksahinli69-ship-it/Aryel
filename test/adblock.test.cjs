@@ -232,3 +232,18 @@ test('updated upstream privacy rules block known telemetry endpoints without blo
   assert.equal(request('https://tag.lifmo.ai/', 'mainFrame'), false);
   assert.equal(request('https://fixture.test/assets/app.js', 'script'), false);
 });
+
+test('SDK and attribution rules are scoped to third-party resources and match DNS boundaries', () => {
+  const blocker = new AdBlocker();
+  const request = (url, resourceType = 'xhr', referrer = 'https://example.org/') =>
+    blocker.blocks({ url, resourceType, referrer });
+  assert.equal(request('https://auction.unityads.unity3d.com/v1/bid'), true);
+  assert.equal(request('https://ads-api.tiktok.com/report'), true);
+  assert.equal(request('https://grs.hicloud.com/route'), true);
+  assert.equal(request('https://grs.hicloud.com/route', 'xhr', 'https://cloud.huawei.com/'), false);
+  assert.equal(request('https://ads-api.tiktok.com/report', 'xhr', 'https://ads.tiktok.com/'), false);
+  assert.equal(request('https://ads-api.tiktok.com.example.org/report'), false);
+  assert.equal(request('https://ads-api.tiktok.com/', 'mainFrame'), false);
+  assert.equal(request('https://example.org/static/pagead.js?v=1', 'script'), true);
+  assert.equal(request('https://example.org/static/threads.js', 'script'), false);
+});

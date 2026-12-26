@@ -178,3 +178,21 @@ test('direct download can be cancelled and opening executable still warns', asyn
   await f.session.downloadAction(id, 'open');
   assert.deepEqual(f.opened, [path.join(f.destination, 'fixture.exe')]);
 });
+
+test('Save As prompts are serialized and cancelling the first keeps the next download', async t => {
+  const f = await fixture(t, { askDownload: true });
+  let decide;
+  f.picker.pending = new Promise(resolve => { decide = resolve; });
+  const first = f.start().download;
+  const second = f.start().download;
+  assert.equal(f.picker.calls, 1);
+  assert.equal(second.paused, true);
+  f.picker.pending = null;
+  f.picker.result = { canceled: false, filePath: path.join(f.destination, 'second.txt') };
+  decide({ canceled: true });
+  await ready(() => second.resumed);
+  assert.ok(first.cancelled);
+  second.finish();
+  await ready(() => f.owner.state.downloads[0]?.status === 'completed');
+  assert.equal(f.picker.calls, 2);
+});
