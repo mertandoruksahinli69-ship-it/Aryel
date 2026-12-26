@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, session, ipcMain, protocol, dialog, clipboard, shell, Menu, safeStorage } = require('electron');
+const { app, net, session, ipcMain, protocol, dialog, clipboard, shell, Menu, safeStorage } = require('electron');
 const { mkdirSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -552,10 +552,10 @@ class BrowserManager {
       case 'weather.read': {
         if (surface.isPrivate || !Object.hasOwn(cities, value.city)) return null;
         const [latitude, longitude] = cities[value.city];
-        const response = await fetch('https://api.open-meteo.com/v1/forecast?latitude=' + latitude +
+        const response = await net.fetch('https://api.open-meteo.com/v1/forecast?latitude=' + latitude +
           '&longitude=' + longitude + '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1',
-          { signal: AbortSignal.timeout(6500), redirect: 'error' });
-        if (!response.ok) return null;
+          { credentials: 'omit', signal: AbortSignal.timeout(6500), redirect: 'error' }).catch(() => null);
+        if (!response?.ok) return null;
         const {current, daily} = await response.json();
         const values = [current.temperature_2m, daily.temperature_2m_max[0], daily.temperature_2m_min[0], current.weather_code];
         return values.every(Number.isFinite) ? values.map(Math.round) : null;

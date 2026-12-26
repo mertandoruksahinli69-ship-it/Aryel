@@ -12,3 +12,7 @@
 ## Doğrulama
 
 Node 24 ile `npm ci`, `npm test`, `npm run test:desktop`, `node test/chatgpt-sidebar.desktop.cjs` ve `node test/download-consent.desktop.cjs` çalıştırın. Masaüstü testleri geçici profiller kullanır. Test puanları ağ koşulları ve test listelerine bağlıdır.
+
+[Gece görünümü](docs/2.0/Aryel-dark.png) · [Gündüz görünümü](docs/2.0/Aryel-light.png)
+
+Canlı reklam testleri için `node test/live-adblock.cjs` komutunu kullanın. Bu testler üçüncü taraflara ağ istekleri gönderir ve çevrimdışı test paketine dahil edilmemiştir.

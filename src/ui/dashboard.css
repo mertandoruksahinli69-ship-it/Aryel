@@ -589,7 +589,7 @@ body[data-private="true"] #home-settings { display: none; }
 .add-shortcut,#new-task {border-radius:22px;background:var(--accent);color:var(--on-accent)}
 .add-shortcut {margin:13px 20px;width:40px;height:40px}
 #shortcut-form {display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:16px auto}
-[aria-labelledby="tools-heading"] {margin-top:48px}
+[aria-labelledby="tools-heading"] {margin-top:29px}
 [aria-labelledby="tools-heading"] .dash-heading {justify-content:start;margin-bottom:12px}
 #more-tools {margin-left:auto}
 #toggle-tools {border:1px solid var(--accent);border-radius:50%;height:24px;width:24px;font-size:0;padding:0}
@@ -654,3 +654,5 @@ body[data-private="true"] #home-settings { display: none; }
   width:18px;height:18px;background:var(--search-icon) center/contain no-repeat;border-radius:50%
 }
 .engine-picker:is([data-engine="google"],[data-engine="duckduckgo"],[data-engine="wikipedia"]) .engine-symbol svg {display:none}
+.dashboard .quick-label {white-space:normal;overflow-wrap:anywhere;line-height:16px;max-height:32px}
+:root[data-theme="light"] #timer-face {background:conic-gradient(#d6d4d7 var(--timer-progress), var(--line) 0)}

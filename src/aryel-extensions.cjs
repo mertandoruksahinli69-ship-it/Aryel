@@ -5,7 +5,7 @@ const { AdBlocker } = require('./adblock.cjs');
 const catalog = [
   {
     id: 'aryel-ad-blocker', setting: 'adBlock', name: 'Aryel Reklam Engelleyici',
-    description: 'EasyList ve EasyPrivacy ile reklam ve takip isteklerini yüklenmeden engeller. Bu sayı, durdurulan ağ isteklerini gösterir.',
+    description: 'EasyList, EasyPrivacy ve Aryel kurallarıyla reklam ve takip isteklerini yüklenmeden engeller. Bu sayı, durdurulan ağ isteklerini gösterir.',
     Extension: AdBlocker
   }
 ];

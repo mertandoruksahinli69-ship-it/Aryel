@@ -170,6 +170,7 @@ function refreshDashboardWake() {
 function tickDashboard() {
   const now = Date.now();
   const minute = Math.floor(now / 60000);
+  if (dashboardMinute !== minute) updateWeather();
   if (dashboardMinute !== minute) {
     dashboardMinute = minute;
     for (const { formatter, offset, time } of dashboardClock) {

@@ -310,6 +310,13 @@ async function run() {
     await page.screenshot({ path: path.join(testOutput, 'home-dark.png'), animations: 'disabled' });
     assert.equal(await page.locator('#quick-links .quick').count(), 4);
     assert.equal(await page.locator('#world-clocks time').count(), 4);
+    assert.equal(await page.locator('#timer-time').textContent(), '25:00');
+    await page.getByRole('button', { name: 'Kısayol ekle' }).click();
+    await page.getByLabel('Kısayol adı').fill('Profil kısayolu');
+    await page.getByLabel('Kısayol adresi').fill(origin + '/quick');
+    await page.locator('#shortcut-form .primary-button').click();
+    await page.locator('.saved-link').waitFor();
+    assert.equal((await getState(page)).settings.shortcuts[0].url, origin + '/quick');
     await page.getByRole('button', { name: 'Mola', exact: true }).click();
     assert.equal(await page.locator('#timer-time').textContent(), '05:00');
     await page.getByRole('button', { name: 'Bir dakika ekle' }).click();
@@ -751,6 +758,9 @@ async function run() {
     }, unpacked);
     await allowDialog('Eklentiyi yükle');
     await page.locator('#extensions-button').click();
+    await page.locator('.extension-card').first().waitFor();
+    assert.ok(await page.evaluate(() => document.querySelector('.extension-card').getBoundingClientRect().top -
+      document.querySelector('.extensions-content > button').getBoundingClientRect().bottom >= 10));
     await page.getByRole('button', { name: 'Klasörden yükle' }).click();
     const installed = await until(async () => (await command(page, 'extensions.list'))
       .find(entry => entry.name === 'Aryel Test Eklentisi' && entry.active), 'extension installed');
@@ -905,6 +915,7 @@ async function run() {
     profilePage.setDefaultTimeout(timeout);
     await profilePage.getByRole('button', { name: 'Şimdilik atla' }).click();
     await profilePage.locator('#home').waitFor();
+    assert.equal((await getState(profilePage)).settings.shortcuts.length, 0);
     await go(profilePage, origin + '/secret');
     const profileWeb = await target(origin + '/secret');
     assert.equal(await profileWeb.evaluate(() => localStorage.getItem('scope')), null);
@@ -999,6 +1010,7 @@ async function run() {
     assert.equal(restored.title, 'Aryel test first');
     const after = await getState(page);
     assert.equal(after.tabs.length, before.tabs.length);
+    assert.equal(after.settings.shortcuts[0].url, origin + '/quick');
     assert.equal(after.settings.theme, 'light');
     assert.equal(after.settings.motion, 'reduced');
     assert.equal(after.settings.search, 'bing');
